@@ -13,7 +13,7 @@
        doGet : BNX_WHOAMI · PUBLIC_MENU · GUEST_CHECKIN here, everything else to the older doGet.
    Replaces the old zz_store-router.gs AND Store voucher fast.gs (both merged below — delete those two files).
    Check after deploy: open  <exec URL>?action=BNX_WHOAMI  → must show build GS-2026.11.19-v22 and coreRouter:true.  */
-var BNX_FINAL_BUILD = 'GS-2026.11.26-v46';
+var BNX_FINAL_BUILD = 'GS-2026.11.29-v522-table-master';
 
 function bnxGetGrnRegisterFast_(session) {
   var cid = session.CLIENT_ID, items = {}, sup = {}, hdr = {};
@@ -632,6 +632,8 @@ function bnxVoucherFastSelfTest() {
     MENU_AR_SAVE: function (s, p) { return bnxMenuArSave_(s, p); },
     MENU_AR_IMPORT: function (s, p) { return bnxMenuArImport_(s, p); },
     MENU_AR_SHEET_IMPORT: function (s, p) { return bnxMenuArSheetImport_(s, p); },
+    HR_DB_MODE: function (s, p) { return bnxHrMode51_(s, p); },
+    HR_LIVE_VIEW: function (s, p) { return bnxHrLive52_(s, p); },
     CREATE_CLIENT: function (s, p) { return bnxCreateClientWizard_(s, p); },
     /* super-admin tools (Client Master · New Client · User Control) */
     GET_ALL_CLIENTS: function (s, p) { return bnxAdm_(s, function () { return bnxAdmClients_(s, p); }); },
@@ -732,8 +734,20 @@ function bnxVoucherFastSelfTest() {
     ACT[action] = function (s, p) { return bnxStewardAddon_(s, p); };
     FN[action] = 'bnxStewardAddon_';
   });
-  ACT.QZ_SIGN = function (s, p) { return bnxQzSignRequest_(s, p); };
-  FN.QZ_SIGN = 'bnxQzSignRequest_';
+  ACT.QZ_SIGN = function (s, p) { return bnxQzSign2_(s, p); };          /* 2026-11-27: signs exactly what QZ Tray checks */
+  FN.QZ_SIGN = 'bnxQzSign2_';
+  ACT.QZ_TRUST_GET = function (s, p) { return bnxQzTrust2_(s, p); };
+  ACT.MENU_SHEET_SYNC = function (s, p) { return bnxMenuSheetSyncAction_(s, p); };
+  ACT.MENU_SECTION_PHOTO = function (s, p) { return bnxSecPhotoAction_(s, p); };
+  ACT.WA_INBOX = function (s, p) { return bnxWaInbox_(s, p || {}); };
+  FN.WA_INBOX = 'bnxWaInbox_';
+  ACT.GET_CRM_TRANSACTIONS = function(s,p){ return bnxGuestTotalsHistory50_(s,p||{}); };
+  (function(base){ ACT.GET_CRM_CUSTOMERS=function(s,p){var r=base(s,p); if(!r.success)return r; var hist=bnxGuestTotalsHistory50_(s,{max:20000}); if(!hist.success)return hist; var totals={}; hist.data.forEach(function(t){if(!/^(ORDER|BILL)$/.test(String(t.TYPE).toUpperCase()))return; var m=bnxGuestMobile50_(t);if(!m)return;var a=totals[m]||(totals[m]={n:0,v:0});a.n++;a.v+=Number(t.AMOUNT)||0;});r.data.forEach(function(g){var a=totals[bnxGuestMobile50_(g)];if(a){g.TOTAL_ORDERS=a.n;g.TOTAL_SPEND=Math.round(a.v*100)/100;}});r.historyLimited=hist.historyLimited;return r;};})(ACT.GET_CRM_CUSTOMERS);
+  FN.MENU_SECTION_PHOTO = 'bnxSecPhotoAction_';
+  FN.MENU_SHEET_SYNC = 'bnxMenuSheetSyncAction_';
+  FN.QZ_TRUST_GET = 'bnxQzTrust2_';
+  ACT.GET_HR_EMPLOYEES = function(s,p){return bnxHrEmployeeList10_(s,p);};
+  FN.GET_HR_EMPLOYEES = 'bnxHrEmployeeList10_';
   function have(action) { var f = FN[action] || 'bnxStoreRegisters_'; return typeof G[f] === 'function'; }
 
   function core(e) {
@@ -760,7 +774,134 @@ function bnxVoucherFastSelfTest() {
     upiPatch();
     var payload = null, action = '';
     try { payload = JSON.parse(e && e.postData && e.postData.contents); action = String((payload && payload.action) || ''); } catch (x) { payload = null; }
+    if (payload && /^GP_/.test(action)) { try { return out(action === 'GP_RELAY' ? bnxGpRelay_(payload) : bnxGpAction_(payload)); } catch (err) { return out({success:false,error:'Guest portal temporarily unavailable'}); } }
+    // V518: webhook must enter the dedicated handler before ERP routing.
+    if (!action && payload && payload.object === 'whatsapp_business_account') {
+      if (typeof bnxWaInbound_ !== 'function' || typeof bnxWaHookAllowed_ !== 'function') return out({ok:false,error:'WA handler missing'});
+      if (!bnxWaHookAllowed_(e)) return out({ok:false,error:'forbidden'});
+      var wp = PropertiesService.getScriptProperties(), groups = {};
+      (payload.entry || []).forEach(function(en){(en.changes || []).forEach(function(ch){
+        var pid = String(ch.value && ch.value.metadata && ch.value.metadata.phone_number_id || '');
+        var cid = String(wp.getProperty('WA_CLIENT_'+pid)||'');
+        if(cid && /^[A-Za-z0-9_-]{3,30}$/.test(cid)) (groups[cid]||(groups[cid]=[])).push({id:en.id,changes:[ch]});
+      });});
+      var wr = bnxWaInbound_(JSON.stringify(payload));
+      Object.keys(groups).forEach(function(cid){try{bnxWaSheetLog_(cid,{object:payload.object,entry:groups[cid]});}catch(err){Logger.log('WA sheet log failed: '+err.message);}});
+      try { bnxWaMenuFallback_(payload); } catch (err) { Logger.log("WA menu fallback failed: " + err.message); }
+      return wr;
+    }
     if (!payload) return prevPost ? prevPost(e) : core(e);                       /* form posts / non-JSON (public forms) */
+
+    /* 2026-11-27 "all loading takes time": slow-changing admin lists (promotions, 3D/AR menu) are kept 2-5 min per client on
+       the server; any save / delete / upload / sync of the same family clears them at once. */
+    // AR admin requests must never fall through to the older core router or shared read cache.
+    if (/^MENU_AR_(ADMIN_LIST|SAVE|IMPORT|SHEET_IMPORT|PHOTO_UPLOAD|PLATE_SAVE)$/.test(action)) {
+      try {
+        var ac = String(payload.clientId || '').trim().toUpperCase();
+        var as = bnxVerifySession(String(payload.sessionToken || ''), ac);
+        if (!as || as.__transient) return out({success:false,error:'Invalid session or server busy'});
+        if (!ac || String(as.CLIENT_ID || '').toUpperCase() !== ac) return out({success:false,error:'Unauthorized client',statusCode:403});
+        if (typeof bnxArCanEdit_ !== 'function') return out({success:false,error:'menu-ar.gs not deployed'});
+        if (!bnxArCanEdit_(as)) return out({success:false,error:'AR menu access denied',statusCode:403});
+        var af = FN[action];
+        if (!af || typeof G[af] !== 'function') return out({success:false,error:'AR handler not installed: '+String(af || action)});
+        if (action !== 'MENU_AR_ADMIN_LIST') bnxReadCacheClear_('AR', ac);
+        return out(ACT[action](as,payload));
+      } catch (err) { return out({success:false,error:String(err && err.message || err)}); }
+    }
+    var RC = bnxReadCache_(action);
+    if (RC) {
+      var qcid = String(payload.clientId || '').toUpperCase(), qkey = 'rc_' + RC.fam + '_' + qcid + '_' + action, QC = CacheService.getScriptCache();
+      if (RC.read && qcid) {
+        try { var qses = bnxVerifySession(String(payload.sessionToken || ''), qcid);
+          if (qses && !qses.__transient) { var hitq = QC.get(qkey); if (hitq) return ContentService.createTextOutput(hitq).setMimeType(ContentService.MimeType.JSON);
+            var qo = core(e); try { var txt = qo.getContent(); if (txt && txt.length < 95000 && /"success"\s*:\s*true/.test(txt)) { QC.put(qkey, txt, RC.ttl); var ks = JSON.parse(QC.get('rck_' + RC.fam + '_' + qcid) || '[]'); if (ks.indexOf(qkey) < 0) { ks.push(qkey); QC.put('rck_' + RC.fam + '_' + qcid, JSON.stringify(ks), 21600); } } } catch (x) {} return qo; } } catch (x) {}
+      } else if (qcid) { bnxReadCacheClear_(RC.fam, qcid); }
+    }
+
+    /* 2026-11-27 fast print: QZ Tray signs every print — answered here (session check + RSA, ~100 ms) before the core router */
+    if (action === 'QZ_SIGN' || action === 'QZ_TRUST_GET') {
+      try { var qs = bnxVerifySession(String(payload.sessionToken || ''), String(payload.clientId || ''));
+        if (qs && !qs.__transient) return out(action === 'QZ_SIGN' ? bnxQzSign2_(qs, payload) : bnxQzTrust2_(qs, payload)); } catch (x) {}
+    }
+
+    /* 2026-11-27 QR order → steward confirms → KOT. Guest: QR_ORDER_REQUEST / QR_ORDER_STATUS (no login, fast: one row append).
+       Steward / POS: QR_ORDER_LIST / QR_ORDER_SET (login). */
+    /* 2026-11-27 door / counter sale in ONE call (was book → then check-in = two waits): book the ticket (same as the sales
+       page, source COUNTER) → mark paid (CASH / CARD / UPI / LATER) + checked in → one auto WhatsApp. */
+    if (action === 'GG_DOOR_SELL') {
+      try { var dss = bnxVerifySession(String(payload.sessionToken || ''), String(payload.clientId || ''));
+        if (!dss || dss.__transient) return out({ success: false, error: 'Invalid or expired session' });
+        if (typeof bnxGgPublic_ !== 'function') return out({ success: false, error: 'Guest growth suite not deployed' });
+        var bp = { action: 'GUEST_CHECKIN', mode: 'TICKET_BOOK', clientId: String(payload.clientId), eventId: String(payload.eventId || ''), typeId: String(payload.typeId || ''), qty: String(payload.qty || 1),
+          customerName: String(payload.customerName || '').slice(0, 60), mobileNo: String(payload.mobileNo || ''), source: 'COUNTER', requestId: String(payload.requestId || ('door-' + Date.now())), deviceId: 'DOOR-' + String(dss.USER_ID || dss.USERNAME || 'STAFF').slice(0, 30) };
+        var br = bnxGgPublic_(bp); if (!br || !br.success || !br.code) return out(br || { success: false, error: 'Could not book' });
+        var md = String(payload.payMode || '').toUpperCase(), sp = Object.assign({}, payload, { action: 'GG_TICKET_SET', code: br.code, status: 'CHECKED_IN', notify: true });
+        delete sp.eventId; delete sp.typeId; delete sp.qty; if (md && md !== 'FREE') { sp.collect = true; sp.payMode = md; } else { delete sp.collect; delete sp.payMode; }
+        var cr = core({ postData: { contents: JSON.stringify(sp) } }), cj = {}; try { cj = JSON.parse(cr.getContent()); } catch (x) {}
+        if (cj && cj.success) { try { bnxWaaTicketHook_(sp, cj, 'TKIN'); } catch (x) {} }
+        return out({ success: !!(cj && cj.success), code: br.code, booking: br, checkin: cj, error: cj && cj.success ? '' : 'Booked ' + br.code + ' — check-in: ' + (cj && cj.error || 'failed') });
+      } catch (err) { return out({ success: false, error: String(err && err.message || err) }); }
+    }
+    /* 2026-11-27 "fast": the till / steward fires WA_FLUSH right after a save (without waiting) → that client's queued WhatsApp
+       (invoice PDF, ticket, welcome) goes now in its own execution instead of on the next minute tick. Saving is never slowed. */
+    if (action === 'WA_FLUSH') {
+      try { var wfs = bnxVerifySession(String(payload.sessionToken || ''), String(payload.clientId || '')); if (!wfs || wfs.__transient) return out({ success: false });
+        return out(bnxWaFlushClient_(String(wfs.CLIENT_ID).toUpperCase())); } catch (err) { return out({ success: false, error: String(err && err.message || err) }); }
+    }
+    if (action === 'QR_ORDER_REQUEST') { try { return out(bnxGuestOrder_(Object.assign({}, payload, { __queue: true }))); } catch (err) { return out({ success: false, error: String(err && err.message || err) }); } }
+    if (action === 'QR_ORDER_STATUS') { try { return out(bnxQrReqStatus_(payload)); } catch (err) { return out({ success: false, error: String(err && err.message || err) }); } }
+    if (action === 'QR_ORDER_LIST' || action === 'QR_ORDER_SET') {
+      try { var qrs = bnxVerifySession(String(payload.sessionToken || ''), String(payload.clientId || ''));
+        if (!qrs || qrs.__transient) return out({ success: false, error: 'Invalid or expired session' });
+        /* 2026-11-27 POS / dashboard "✅ Send to kitchen": the QR order becomes a real order through the normal SAVE_ORDER path
+           (same as the steward app: Order Register › CUSTOMER, KOT print queue, auto WhatsApp) — then the request is CONFIRMED */
+        if (action === 'QR_ORDER_SET' && payload.create && String(payload.status).toUpperCase() === 'CONFIRMED') {
+          var qcid2 = String(qrs.CLIENT_ID).toUpperCase(), Rq = bnxQrqRows_(qcid2, 2), oq = Rq.rows.filter(function (r) { return r.REQ_ID === String(payload.reqId || ''); })[0];
+          if (!oq) return out({ success: false, error: 'Order not found' });
+          if (oq.STATUS === 'CONFIRMED' || oq.STATUS === 'REJECTED') return out({ success: false, error: 'Already ' + oq.STATUS + (oq.STEWARD ? ' by ' + oq.STEWARD : '') });
+          var its = []; try { its = JSON.parse(oq.ITEMS_JSON || '[]'); } catch (x) {}
+          var bd2 = Utilities.formatDate(new Date(Date.now() - 6 * 3600e3), 'Asia/Kolkata', 'yyyy-MM-dd');
+          var so = { action: 'SAVE_ORDER', clientId: qcid2, sessionToken: payload.sessionToken, requestId: 'qrq-' + oq.REQ_ID, tableId: String(oq.TABLE_ID || ''), orderSource: 'CUSTOMER', ORDER_SOURCE: 'CUSTOMER', waiter: String(qrs.FULL_NAME || qrs.USERNAME || ''), stewardName: String(qrs.FULL_NAME || qrs.USERNAME || ''), STEWARD_NAME: String(qrs.FULL_NAME || qrs.USERNAME || ''), stewardId: String(qrs.USER_ID || ''), STEWARD_ID: String(qrs.USER_ID || ''), covers: 1,
+            orderType: oq.TABLE_ID ? 'DINEIN' : 'TAKEAWAY', customerName: oq.CUSTOMER_NAME || 'Guest', CUSTOMER_NAME: oq.CUSTOMER_NAME || 'Guest', mobileNo: String(oq.CUSTOMER_MOBILE || ''), customerMobile: String(oq.CUSTOMER_MOBILE || ''),
+            notes: oq.NOTES || '', billAmount: Number(oq.TOTAL) || 0, orderDate: bd2, businessDate: bd2, BUSINESS_DATE: bd2, orderTime: Utilities.formatDate(new Date(), 'Asia/Kolkata', 'HH:mm'), qrReqId: oq.REQ_ID,
+            items: its.map(function (i) { var q = Number(i.qty) || 1, r = Number(i.price) || 0, g = String(i.groupType || 'KITCHEN'); return { id: i.id, ITEM_ID: i.id, itemId: i.id, name: i.name, ITEM_NAME: i.name, itemName: i.name, qty: q, QUANTITY: q, price: r, rate: r, RATE: r, amount: q * r, groupType: g, GROUP_TYPE: g, taxRate: Number(i.taxRate) || 0, TAX_RATE: Number(i.taxRate) || 0 }; }) };
+          var sr = core({ postData: { contents: JSON.stringify(so) } }), sj = {}; try { sj = JSON.parse(sr.getContent()); } catch (x) {}
+          if (!sj || sj.success === false) return out({ success: false, error: 'Kitchen save failed: ' + (sj && (sj.error || sj.message) || 'no answer') });
+          var ono = String(sj.orderNo || (sj.data && (sj.data.ORDER_NO || sj.data.orderNo)) || '');
+          /* KOT to every printer by section (Kitchen / Bar / Hukka) — the same print queue the steward app and POS use */
+          var kno = String(sj.kotNo || sj.kotNumber || (sj.data && (sj.data.KOT_NUMBER || sj.data.kotNo || sj.data.KOT_NO)) || ono || oq.REQ_ID), grp = {}, printed = [];
+          its.forEach(function (i) { var g = String(i.groupType || '').toUpperCase(), nm = String(i.name || '');
+            var role = /HUKKA|HOOKAH|SHEESHA|SHISHA/i.test(nm + ' ' + g) ? 'HUKKA' : /BAR|BEVERAGE|LIQUOR/.test(g) ? 'BAR' : 'KITCHEN';
+            (grp[role] = grp[role] || []).push({ name: nm, qty: Number(i.qty) || 1, size: '', note: '' }); });
+          var roles = Object.keys(grp), jobs = roles.map(function (role, k) { return { id: ('K-' + qcid2 + '-' + kno + '-' + role + '-QR').replace(/[^A-Za-z0-9_.:-]/g, ''), role: role, table: String(oq.TABLE_ID || ''),
+            waiter: String(qrs.FULL_NAME || qrs.USERNAME || ''), covers: '', items: grp[role], kotNo: kno, orderNo: ono, splitIndex: k + 1, splitTotal: roles.length, customerName: String(oq.CUSTOMER_NAME || ''),
+            remarks: String(oq.NOTES || '').slice(0, 200), reprint: false, from: 'QR' }; });
+          if (payload.noPrint) { printed = ['PHONE']; jobs = []; }   /* steward phone with the HAPPYSERVE app prints the KOT itself, straight to the printer */
+          if (jobs.length) { try { var pq = core({ postData: { contents: JSON.stringify({ action: 'PRINT_QUEUE_ADD', clientId: qcid2, sessionToken: payload.sessionToken, jobs: jobs }) } }), pj = JSON.parse(pq.getContent());
+            if (pj && pj.success) printed = roles; } catch (x) {} }
+          var fin = bnxQrReqSet_(qrs, { reqId: oq.REQ_ID, status: 'CONFIRMED', orderNo: ono });
+          fin.orderNo = ono; fin.kotNo = kno; fin.printed = printed; fin.order = sj; return out(fin);
+        }
+        return out(action === 'QR_ORDER_LIST' ? bnxQrReqList_(qrs, payload) : bnxQrReqSet_(qrs, payload)); } catch (err) { return out({ success: false, error: String(err && err.message || err) }); }
+    }
+
+    /* 2026-11-27 QR guest order ("Couldn't reach the kitchen (Invalid or expired session)"): the guest page has no login,
+       its random id was refused, so no QR order was ever saved. A guest SAVE_ORDER is now taken here with a server-made guest
+       session; prices come from the server menu (never from the phone), rate-limited per phone and per restaurant. */
+    if (action === 'SAVE_ORDER' && payload.guest === true && /^CUSTOMER_QR/.test(String(payload.source || ''))) {
+      var gSes = null; try { gSes = bnxVerifySession(String(payload.sessionToken || ''), String(payload.clientId || '')); } catch (x) {}
+      if (!gSes) { try { var go = bnxGuestOrder_(payload), gp = go && go.__payload; if (go) delete go.__payload; if (go && go.success !== false && gp) { try { bnxWaAutoHook_('SAVE_ORDER', gp, out(go)); } catch (x) {} } return out(go || { success: false, error: 'Order not saved' }); }
+        catch (err) { return out({ success: false, error: String(err && err.message || err) }); } }
+    }
+
+    /* 2026-11-27 social media by role (Settings › Role Access › 📣 Social media & promotions): uploads / posts are checked
+       on the server too. A role whose saved access predates this tick keeps working as before (bnxPerm_ → null). */
+    if (BNX_PERM_ACT[action]) {
+      try { var pSes = bnxVerifySession(String(payload.sessionToken || ''), String(payload.clientId || ''));
+        if (pSes && !pSes.__transient && bnxPerm_(pSes, BNX_PERM_ACT[action]) === false)
+          return out({ success: false, statusCode: 403, error: 'NOT_ALLOWED_FOR_ROLE', message: 'Your role cannot post social media / promotions. The owner can allow it in Settings › Role Access › 📣 Social media & promotions.' }); } catch (x) {}
+    }
 
     /* GST free trial: public sign-up / sign-in, and GST_* actions with a trial token (GT.…) */
     if (action === 'GST_SIGNUP' || action === 'GST_TRIAL_LOGIN' || action === 'GST_TRIAL_LOGOUT') { try { return out(bnxGstTrialPublic_(action, payload)); } catch (err) { return out({ success: false, error: String(err && err.message || err) }); } }
@@ -849,9 +990,23 @@ function bnxVoucherFastSelfTest() {
       return g;
     }
 
+    if (action === 'GG_WA_MONITOR') {
+      var mon=core(e);
+      try {
+        var mj=JSON.parse(mon.getContent()), mc=String(payload.clientId||'').trim().toUpperCase(), ms=bnxVerifySession(String(payload.sessionToken||''),mc);
+        if(!mj.success||!ms||ms.__transient||String(ms.CLIENT_ID||'').toUpperCase()!==mc)return mon;
+        var md=mj.data||{}, mp=PropertiesService.getScriptProperties(), pi=String(bnxWaaProp_(mc,'META_WA_PHONE_ID')||'').trim();
+        md.phoneMapped=md.mapped=!!pi&&String(mp.getProperty('WA_CLIENT_'+pi)||'').toUpperCase()===mc;
+        var rr=JSON.parse(mp.getProperty('BNX519_WA_RECENT_'+mc)||'[]');
+        md.recent=rr.concat(Array.isArray(md.recent)?md.recent:[]).slice(0,30);
+        mj.data=md;return out(bnxMaskSecrets_(mj));
+      }catch(ex){return mon;}
+    }
     /* the ERP */
     var r = core(e);
-    if (action === 'SAVE_BILL' || action === 'SAVE_ORDER') { try { bnxWaAutoHook_(action, payload, r); } catch (x) {} }   /* 2026-11-26 auto WhatsApp: invoice / order confirmation (queued) */
+    /* V519: fallback only on authorized direct webhook */   /* 2026-11-27 "in WhatsApp menu not come" */
+    if (action === 'SAVE_BILL' || action === 'SAVE_ORDER') { try { bnxWaAutoHook_(action, payload, r); } catch (x) {} }
+    if (action === 'GG_TICKET_SET' && /CHECKED_IN/i.test(String(payload.status || ''))) { try { var tj = JSON.parse(r.getContent()); if (tj && tj.success) bnxWaaTicketHook_(payload, tj, 'TKIN'); } catch (x) {} }   /* 2026-11-27 auto WhatsApp: welcome at the door */   /* 2026-11-26 auto WhatsApp: invoice / order confirmation (queued) */
     /* v46: after any import (bills + items, bank, Sweep / Swift, transactions) every DB / report follow-up runs by itself */
     if (BNX_AFTERIMP_RE.test(action)) { try { var ij = JSON.parse(r.getContent()); if (ij && ij.success !== false && !(ij.data && ij.data.dryRun) && !ij.dryRun) { var icid = String(payload.clientId || ''); if (!icid) { var iss = bnxVerifySession(String(payload.sessionToken || ''), ''); icid = String(iss && !iss.__transient && iss.CLIENT_ID || ''); } bnxAfterImportSchedule_(icid, action); } } catch (x) {} }
     if (prevPost && unknown(r)) { try { var r2 = prevPost(e); if (r2 && !unknown(r2)) return r2; } catch (x) {} }
@@ -869,18 +1024,21 @@ function bnxVoucherFastSelfTest() {
         recipeCosting: typeof bnxFoodCostReport_ === 'function', storeRegisters: typeof bnxStoreRegisters_ === 'function', payments: typeof bnxPurchaseBillsSettle_ === 'function',
         duesList: true, posImport: true, barTdb: true, kitchenTdb: true, cashBookDaywise: true, dsrItemGroup: true, pettyMeta: true, softLock: true, eventVideo: true,
         menuAr: typeof bnxMenuArPublic_ === 'function', menuBook: typeof bnxMenuBookPublic_ === 'function', fastMenu: typeof bnxPublicMenuFastOut_ === 'function', olderDoGet: !!prevGet, olderDoPost: !!prevPost } });
+      if (a === 'PUBLIC_TABLES_V522') return out(bnx522Tables_(e.parameter.clientId));
       if (a === 'MENU_AR' && typeof bnxMenuArPublic_ === 'function') return out(bnxArWithPlates_(bnxMenuArPublic_(e.parameter), e.parameter));
       if (a === 'MENU_AR_PHOTO' && typeof bnxMenuArPhoto_ === 'function') return out(bnxMenuArPhoto_(e.parameter));
       if (a === 'MENU_BOOK' && typeof bnxMenuBookPublic_ === 'function') return out(bnxMenuBookPublic_(e.parameter));
-      if (a === 'PUBLIC_MENU' && typeof bnxPublicMenuFastOut_ === 'function') return bnxPublicMenuFastOut_(e.parameter.clientId);   /* public-menu-speed.gs: compressed 10-min cache */
+      if (a === 'PUBLIC_MENU' && typeof bnxPublicMenuFastOut_ === 'function') {
+        try { var fastMenuOut = bnxPublicMenuFastOut_(e.parameter.clientId); var fm = JSON.parse(fastMenuOut.getContent()); if (fm.success && fm.data && Array.isArray(fm.data.food) && Array.isArray(fm.data.bar)) return fastMenuOut; } catch (menuErr) { console.log('Fast menu fallback: '+menuErr.message); }
+      }   /* public-menu-speed.gs: compressed 10-min cache */
       if (a === 'PUBLIC_MENU' && typeof bnxPublicMenuOut_ === 'function') return bnxPublicMenuOut_(e.parameter.clientId);
       /* 2026-11-19 "feedback unknown": the Growth Hub modes (FEEDBACK, PAY_INFO, PAY_CLAIM, WA_TOKEN, RESERVE, TICKET_…) live in
          Guest growth suite.gs. They reached it only when that file happened to load after the check-in file (it wraps
          bnxGuestMode_ at load). Now they are asked first here, whatever the file order; other modes go on as before. */
       if (a === 'GUEST_CHECKIN' && e.parameter.mode && typeof bnxGgPublic_ === 'function') {
-        try { var gg = bnxGgPublic_(e.parameter); if (gg) return out(gg); } catch (x) { return out({ success: false, error: String(x && x.message || x) }); }
+        try { var gg = bnxGgPublic_(e.parameter); if (gg) { if (/^TICKET_BOOK$/i.test(String(e.parameter.mode || ''))) { try { bnxWaaTicketHook_(e.parameter, gg); } catch (x) {} } return out(bnxUpiFixObj_(e.parameter.clientId, gg)); } } catch (x) { return out({ success: false, error: String(x && x.message || x) }); }
       }
-      if (a === 'GUEST_CHECKIN' && typeof bnxGuestCheckinPublic_ === 'function') return out(bnxGuestCheckinPublic_(e.parameter));
+      if (a === 'GUEST_CHECKIN' && typeof bnxGuestCheckinPublic_ === 'function') return out(bnxUpiFixObj_(e.parameter.clientId, bnxGuestCheckinPublic_(e.parameter)));
     } catch (err) { return out({ success: false, error: String(err && err.message || err) }); }
     if (prevGet) return prevGet(e);
     return out({ success: true, message: 'Balaji NextGen ERP API', build: BNX_FINAL_BUILD });
@@ -1143,7 +1301,7 @@ function bnxRoleAccessSave_(session, p) {
     var pages = v.map(function (x) { return String(x).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40); }).filter(String).slice(0, 200);
     rows.push([String(r).toUpperCase().slice(0, 40), JSON.stringify(pages), now, by]);
   });
-  var lock = LockService.getScriptLock(); try { lock.waitLock(15000); } catch (e) {}
+  var lock = LockService.getScriptLock(); if (!lock.tryLock(15000)) return { success: false, error: 'Role access busy; no changes saved. Retry.' };
   try {
     var sh = bnxRoleAccessSheet_(cid, true);
     if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, BNX_RA_HEAD.length).clearContent();
@@ -1161,7 +1319,8 @@ function bnxRestaurantUpi_(cid) {
     var v = sh.getDataRange().getValues(), h = v[0].map(String), ck = h.indexOf('KEY'), cm = h.indexOf('META'), cc = h.indexOf('CLIENT_ID');
     for (var i = v.length - 1; i > 0; i--) {
       if (String(v[i][ck]) !== 'UPI' || (cc >= 0 && v[i][cc] && String(v[i][cc]) !== cid)) continue;
-      var m = JSON.parse(String(v[i][cm] || '{}')); if (m && m.vpa && m.enabled !== false) return { vpa: String(m.vpa), pn: String(m.pn || '') };
+      var m = JSON.parse(String(v[i][cm] || '{}')); var fc = h.indexOf('FILE_ID') >= 0 ? h.indexOf('FILE_ID') : h.indexOf('DRIVE_FILE_ID');
+      if (m && m.vpa && m.enabled !== false) return { vpa: String(m.vpa), pn: String(m.pn || ''), tr: String(m.tr || ''), mc: String(m.mc || ''), qrFile: fc >= 0 ? String(v[i][fc] || '') : '' };
     }
   } catch (e) {}
   return {};
@@ -5083,7 +5242,7 @@ function bnxLandingExtra_(cid) {
 function bnxLandingExtraAction_(s, p, save) {
   var cid = String(s.CLIENT_ID || '');
   if (save) {
-    if (!/OWNER|ADMIN|SUPER|DEVELOPER|MANAGER/i.test(String(s.ROLE || ''))) return { success: false, error: 'Only owner / admin / manager can change the website' };
+    if (!/OWNER|ADMIN|SUPER|DEVELOPER|MANAGER/i.test(String(s.ROLE || '')) && bnxPerm_(s, 'social') !== true) return { success: false, error: 'Only owner / admin / manager (or a role with 📣 Social media in Role Access) can change the website' };
     var x = p.extra || {}, o = {};
     BNX_LX_KEYS.forEach(function (k) { var v = String(x[k] == null ? '' : x[k]).trim().slice(0, k === 'gallery' || k === 'hoursTable' || k === 'menuIntro' ? 4000 : 300);
       if (/Url$/.test(k) && v && !/^https:\/\//i.test(v)) v = ''; if (k === 'email' && BNX_PRIVATE_EMAILS.test(v)) v = ''; o[k] = v; });
@@ -5116,7 +5275,8 @@ function bnxLandingInfoX_(cid) {
   var base = bnxGgLanding_;
   bnxGgLanding_ = function (cid) {
     var r = base.apply(this, arguments);
-    try { if (r && r.info) { r = JSON.parse(JSON.stringify(r)); var x = bnxLandingInfoX_(cid); Object.keys(x).forEach(function (k) { if (r.info[k] === undefined || r.info[k] === '') r.info[k] = x[k]; }); } } catch (e) {}
+    try { if (r && r.info) { r = JSON.parse(JSON.stringify(r)); var x = bnxLandingInfoX_(cid); Object.keys(x).forEach(function (k) { if (r.info[k] === undefined || r.info[k] === '') r.info[k] = x[k]; });
+      if (!r.info.logoData) { var lg = bnxBrandLogo_(cid); if (lg) r.info.logoData = lg; } } } catch (e) {}
     return r;
   };
   bnxGgLanding_.__lx = true;
@@ -5130,10 +5290,30 @@ function bnxLandingInfoX_(cid) {
     try {
       var ss = bnxCrmSpreadsheet_(cid, 'MASTER'), D = {}, add = function (rows, nameK) { rows.forEach(function (r) { var nm = String(r[nameK] || '').trim().toUpperCase(),
         ds = String(r.DESCRIPTION || r.ITEM_DESCRIPTION || r.MENU_DESCRIPTION || r.DESC || r.SHORT_DESCRIPTION || '').trim(); if (nm && ds && !D[nm]) D[nm] = ds.slice(0, 300); }); };
-      add(bnxPubRows_(ss, 'MENU_CARD_ITEMS'), 'MENU_ITEM_NAME'); add(bnxPubRows_(ss, 'BAR_MENU_CARD'), 'ITEM_NAME');
-      [].concat(d.food || [], d.bar || []).forEach(function (i) { var k = String(i.name || '').toUpperCase(); if (D[k] && !i.desc) i.desc = D[k]; });
+      var VX = {}, mci = bnxPubRows_(ss, 'MENU_CARD_ITEMS'), bmc = bnxPubRows_(ss, 'BAR_MENU_CARD');
+      add(mci, 'MENU_ITEM_NAME'); add(bmc, 'ITEM_NAME');
+      mci.concat(bmc).forEach(function (r) { var k = String(r.MENU_ITEM_NAME || r.ITEM_NAME || '').trim().toUpperCase(); if (!k) return;   /* 2026-11-27 owner's menu sheet */
+        var u = String(r.PRODUCT_IMAGE_URL || ''), o = VX[k] = VX[k] || {};
+        if (Number(r.MENU_SORT) > 0) o.sort = Number(r.MENU_SORT); if (r.VARIANTS) o.variants = String(r.VARIANTS).slice(0, 300); if (r.ADDONS) o.addons = String(r.ADDONS).slice(0, 300);
+        if (/^https:\/\/lh3\.googleusercontent\.com\/d\//.test(u) && String(r.IMAGE_SOURCE || r.SOURCE || '').indexOf('MENU_SHEET') >= 0) o.img = u; });
+      [].concat(d.food || [], d.bar || []).forEach(function (i) { var k = String(i.name || '').toUpperCase(); if (D[k] && !i.desc) i.desc = D[k];
+        var x = VX[k]; if (x) { if (x.sort) i.sort = x.sort; if (x.variants) i.variants = x.variants; if (x.addons) i.addons = x.addons; if (x.img) i.imageUrl = x.img; } });
+      try { var so = JSON.parse(PropertiesService.getScriptProperties().getProperty('MENU_SECTION_ORDER_' + cid) || '[]'); if (so.length) d.sectionOrder = so; } catch (x2) {}
+      try { var sp = bnxSecPhotos_(cid); if (Object.keys(sp).length) d.sectionPhotos = sp; } catch (x3) {}
+      /* 2026-11-27 GST per dish (ITEM_MASTER.TAX_ID → TAX_MASTER.TAX_RATE) so the guest sees GST + total to pay */
+      try { var TR = {}; bnxPubRows_(ss, 'TAX_MASTER').forEach(function (t) { if (t.TAX_ID) { var v = Number(t.TAX_RATE) || 0; TR[String(t.TAX_ID).toUpperCase()] = v > 1 ? v / 100 : v; } });
+        var IT = {}; bnxPubRows_(ss, 'ITEM_MASTER').forEach(function (r) { var tx = TR[String(r.TAX_ID || '').toUpperCase()]; if (tx === undefined) return; IT[String(r.ITEM_ID || '').toUpperCase()] = tx; IT['N:' + String(r.ITEM_NAME || '').trim().toUpperCase()] = tx; });
+        (d.food || []).forEach(function (i) { var v = IT[String(i.id || '').toUpperCase()]; if (v === undefined) v = IT['N:' + String(i.name || '').trim().toUpperCase()]; i.taxRate = v === undefined ? 0.05 : v; });
+        (d.bar || []).forEach(function (i) { var v = IT[String(i.id || '').toUpperCase()]; if (v === undefined) v = IT['N:' + String(i.name || '').trim().toUpperCase()]; i.taxRate = v === undefined ? 0 : v; }); } catch (x5) {}
+      /* 2026-11-27 representative (AI / category) photos are not shown to guests — only the dish's own photo. */
+      try { if (typeof bnxMenuArPublic_ === 'function') { var ar = bnxMenuArPublic_({ action: 'MENU_AR_LIST', clientId: cid }), rp = {};
+          ((ar && ar.data && ar.data.items) || (ar && ar.items) || []).forEach(function (a) { if (a && a.photoKind && a.photoKind !== 'REAL') { rp[String(a.id || '').toUpperCase()] = 1; rp['N:' + String(a.name || '').trim().toUpperCase()] = 1; } });
+          [].concat(d.food || [], d.bar || []).forEach(function (i) { var k = String(i.name || '').trim().toUpperCase(), sx = VX[k];
+            if ((rp[String(i.id || '').toUpperCase()] || rp['N:' + k]) && !(sx && sx.img)) { i.imageUrl = ''; i.photoRep = true; } }); } } catch (x4) {}
       if (d.info) { var x = bnxLandingInfoX_(cid); d.info.menuTagline = x.menuTagline; d.info.menuIntro = x.menuIntro; }
     } catch (e) {}
+    try { bnxPubMenuPhotos_(cid, d); } catch (e) {}
+    try { if (d.info && !d.info.logoData) { var lg = bnxBrandLogo_(cid); if (lg) d.info.logoData = lg; } } catch (e) {}
     return d;
   };
   bnxPublicMenu_.__desc = true;
@@ -5178,6 +5358,11 @@ function bnxCrmData_(s, p) {
     var nm = {}; ['MASTER', 'TRANSACTION'].forEach(function (k) { try { nm[k] = bnxPqDb_(cid, k).getName(); } catch (e) { nm[k] = 'not reachable: ' + e.message; } });
     return { success: true, ok: true, master: nm.MASTER, txn: nm.TRANSACTION };
   }
+  var pv = bnxPerm_(s, 'crm'), pe = bnxPerm_(s, 'crm-edit'), pd = bnxPerm_(s, 'crm-delete');   /* null = no rule saved → as before */
+  var canEdit = pe !== false, canDel = pd === true || (pd === null && pe !== false);
+  if (pv === false && pe !== true) return { success: false, statusCode: 403, error: 'NOT_ALLOWED_FOR_ROLE', message: 'Your role cannot open the CRM. The owner can allow it in Settings › Role Access › 👥 Customers & CRM.' };
+  if (op === 'save' && !canEdit) return { success: false, statusCode: 403, error: 'NOT_ALLOWED_FOR_ROLE', message: 'View only — your role cannot add or edit CRM records (Role Access › ✏️ CRM add / edit).' };
+  if (op === 'delete' && !canDel) return { success: false, statusCode: 403, error: 'NOT_ALLOWED_FOR_ROLE', message: 'Your role cannot delete CRM records (Role Access › 🗑 CRM delete).' };
   if (op === 'load') {
     var data = {}, errs = [];
     Object.keys(BNX_CRMD_T).forEach(function (m) {
@@ -5191,7 +5376,7 @@ function bnxCrmData_(s, p) {
       } catch (e) { errs.push(T.tab + ': ' + e.message); }
       data[m] = out;
     });
-    return { success: true, ok: true, data: data, warnings: errs };
+    return { success: true, ok: true, data: data, warnings: errs, perm: { edit: canEdit, del: canDel } };
   }
   var T = BNX_CRMD_T[String(p.table || '')]; if (!T) return { success: false, error: 'Unknown CRM table' };
   var lock = LockService.getScriptLock(), got = false;
@@ -5410,7 +5595,7 @@ function RUN_TZ_REPORT_ALL_CLIENTS() {
  *  WAQ_*) and sent by bnxWaAutoTick (every minute, RUN_WA_AUTO_SETUP or the Growth Hub button).
  *  Log: TRANSACTION DB › WA_AUTO_LOG.   Settings: Script property WA_AUTO_<client> (JSON).
  * ===================================================================================================== */
-var BNX_WAA_DEF = { bill: true, order: true, orderAll: false, pdf: true, billTpl: 'bnx_bill_receipt', orderTpl: 'bnx_order_confirmed', lang: 'en' };
+var BNX_WAA_DEF = { bill: true, order: true, orderAll: false, pdf: true, billTpl: 'bnx_bill_receipt', orderTpl: 'bnx_order_confirmed', lang: 'en', ticket: true, ticketTpl: 'bnx_ticket_confirmed', qr: true };
 var BNX_WAA_LOGH = ['AT', 'KIND', 'REF', 'MOBILE', 'NAME', 'AMOUNT', 'VIA', 'STATUS', 'ERROR', 'MSG_ID'];
 function bnxWaaCfg_(cid) { var o = {}; try { o = JSON.parse(PropertiesService.getScriptProperties().getProperty('WA_AUTO_' + cid) || '{}') || {}; } catch (e) {} return Object.assign({}, BNX_WAA_DEF, o); }
 function bnxWaaMob_(v) { var d = String(v || '').replace(/\D/g, ''); if (d.length === 12 && d.indexOf('91') === 0) d = d.slice(2); d = d.slice(-10); return /^[6-9]\d{9}$/.test(d) ? d : ''; }
@@ -5448,7 +5633,7 @@ function bnxWaAutoHook_(action, p, resp) {
 function bnxWaaLog_(cid, o) {
   try { var ss = bnxPqDb_(cid, 'TRANSACTION'), sh = ss.getSheetByName('WA_AUTO_LOG');
     if (!sh) { sh = ss.insertSheet('WA_AUTO_LOG'); sh.getRange(1, 1, 1, BNX_WAA_LOGH.length).setValues([BNX_WAA_LOGH]); sh.setFrozenRows(1); }
-    sh.appendRow(BNX_WAA_LOGH.map(function (k) { return o[k] === undefined ? '' : String(o[k]).slice(0, 300); })); } catch (e) {}
+    sh.appendRow(BNX_WAA_LOGH.map(function (k) { return o[k] === undefined ? '' : k==='AT' && o[k] instanceof Date ? o[k] : String(o[k]).slice(0, 300); })); } catch (e) {}
 }
 function bnxWaaProp_(cid, k) { return typeof bnxGgProp_ === 'function' ? bnxGgProp_(k, cid) : PropertiesService.getScriptProperties().getProperty(k + '_' + cid) || PropertiesService.getScriptProperties().getProperty(k); }
 function bnxWaaInfo_(cid) {
@@ -5493,15 +5678,19 @@ function bnxWaaSend_(job) {
   if (typeof bnxGgWaSend_ !== 'function') return { sent: false, error: 'Guest growth suite.gs not in this project' };
   var list = job.items.slice(0, 25).map(function (i) { return i[1] + ' × ' + i[0] + ' — ' + bnxWaaRs_(i[3]); }).join('\n') + (job.items.length > 25 ? '\n+ ' + (job.items.length - 25) + ' more' : '');
   var cta = function (body) {
+    body = body.slice(0, 800) + "\nMy Account: " + bnxGpUrl_(cid);
     if (!inf.menu) return bnxGgWaSend_(cid, job.mob, { type: 'text', text: { body: body.slice(0, 4000) } });
     return bnxGgWaSend_(cid, job.mob, { type: 'interactive', interactive: { type: 'cta_url', body: { text: body.slice(0, 1024) }, footer: { text: 'Powered by Balaji NextGen' }, action: { name: 'cta_url', parameters: { display_text: 'View menu', url: inf.menu } } } });
   };
+  if (/^(TICKET|TKIN|QRREQ|QRREJ)$/.test(job.k)) { r = bnxWaaSendGuest_(job, cfg, inf, first, list, cta); r.via = r.via || via; return r; }
   if (job.k === 'ORDER') {
-    var body = '✅ *Order confirmed*' + (inf.name ? ' · ' + inf.name : '') + '\n\n' + (first ? 'Hi ' + first + ', t' : 'T') + 'hank you! The kitchen has your order.\nOrder *' + job.ref + '*' + (job.table ? ' · Table ' + job.table : '') + '\n\n' + list + '\n\n*Total ' + bnxWaaRs_(job.total) + '*\nWe will serve it shortly.';
+    var payUrl = job.qr && inf.menu ? inf.menu.replace(/restaurant-menu\.html\?client=/, 'customer-order.html?client=') + (job.table ? '&table=' + encodeURIComponent(job.table) : '') + '&pay=1&amt=' + Math.round(job.total || 0) + '&ord=' + encodeURIComponent(job.ref) : '';
+    var body = '✅ *Order confirmed*' + (inf.name ? ' · ' + inf.name : '') + '\n\n' + (first ? 'Hi ' + first + ', t' : 'T') + 'hank you! The kitchen has your order.\nOrder *' + job.ref + '*' + (job.table ? ' · Table ' + job.table : ' · Takeaway') + (job.steward ? '\nConfirmed by *' + job.steward + '*' : '') + '\n\n' + list + '\n\n*Total ' + bnxWaaRs_(job.total) + '* (incl. GST)\nWe will serve it shortly.' + (payUrl ? '\n\n💳 Pay by UPI any time: ' + payUrl : '\nPay at the counter or by UPI on the bill.');
     r = cta(body);
     if (bnxWaaWindowClosed_(r) && cfg.orderTpl) { via = 'TEMPLATE'; try { var t = bnxGgSendTemplate_(cid, job.mob, cfg.orderTpl, cfg.lang, [first || 'Guest', job.ref, inf.name || 'our restaurant', job.items.map(function (i) { return i[1] + ' x ' + i[0]; }).join(', ').slice(0, 500), Number(job.total).toFixed(2)]); r = { sent: true, id: t.slice(3) }; } catch (e) { r = { sent: false, error: String(e.message || e) }; } }
   } else {
     var cap = '🧾 *Invoice ' + job.ref + '*' + (inf.name ? ' · ' + inf.name : '') + '\nTotal *' + bnxWaaRs_(job.total) + '*' + (job.pay ? ' · ' + job.pay : '') + '\n\n' + (first ? 'Thank you, ' + first + '! ' : 'Thank you! ') + 'We hope you enjoyed your meal.' + (inf.menu ? '\nMenu: ' + inf.menu : '');
+    cap += '\nMy Account: ' + bnxGpUrl_(cid);
     if (cfg.pdf) { try { var blob = Utilities.newBlob(bnxWaaInvoiceHtml_(job, inf), 'text/html', 'inv.html').getAs('application/pdf').setName('Invoice-' + String(job.ref).replace(/[^A-Za-z0-9-]/g, '_') + '.pdf'); r = bnxWaaSendDoc_(cid, job.mob, blob, cap); } catch (e) { r = { sent: false, error: 'PDF: ' + e.message }; } }
     if (!r.sent && !bnxWaaWindowClosed_(r)) r = cta(cap.replace(/\nMenu: .*$/, '') + '\n\n' + list);
     if (bnxWaaWindowClosed_(r) && cfg.billTpl) { via = 'TEMPLATE'; try { var t2 = bnxGgSendTemplate_(cid, job.mob, cfg.billTpl, cfg.lang, [first || 'Guest', inf.name || 'our restaurant', job.ref, Number(job.total).toFixed(2), job.dt || '-']); r = { sent: true, id: t2.slice(3) }; } catch (e2) { r = { sent: false, error: String(e2.message || e2) }; } }
@@ -5509,13 +5698,39 @@ function bnxWaaSend_(job) {
   r.via = via; return r;
 }
 
+/* 2026-11-27 ROOT FIX ("Core ✗ · Server busy · DSR stays on the saved copy"): the tick held the ONE script lock that
+   every bill / KOT / order save waits for (waitLock 20–30 s) — for up to 4 minutes while it made PDFs and called Meta.
+   Saves then failed with "Lock timeout", the tills retried, the server queue filled and reads (DSR, health check) timed out.
+   Now: no script lock (a cache flag stops two ticks overlapping), leaves at once when nothing is queued, max 50 s and
+   10 messages per run; sending to Meta needs no lock at all. */
+/* also runs from the minute tick: messages the webhook stored in WA_WEBHOOK_LOG (works whichever doPost wrapper Meta reaches) */
+function bnxWaMenuSweep_() {
+  var P = PropertiesService.getScriptProperties(), seen = Number(P.getProperty('WA_HOOK_SEEN') || 0);
+  if (!seen || Date.now() - seen > 5 * 60000) return;
+  var cids = { CL00010: 1 }; P.getKeys().forEach(function (k) { if (k.indexOf('WA_CLIENT_') === 0) { var v = P.getProperty(k); if (/^[A-Za-z0-9_-]{3,30}$/.test(v || '')) cids[v.toUpperCase()] = 1; } });
+  Object.keys(cids).forEach(function (cid) {
+    try { var sh = bnxPqDb_(cid, 'TRANSACTION').getSheetByName('WA_WEBHOOK_LOG'); if (!sh || sh.getLastRow() < 2) return;
+      var n = Math.min(25, sh.getLastRow() - 1), v = sh.getRange(sh.getLastRow() - n + 1, 1, n, 6).getValues(), msgs = [];
+      v.forEach(function (r) {
+        if (!/^(text|button|interactive)$/.test(String(r[3] || ''))) return; try { var m = JSON.parse(String(r[5] || '')); if (m && m.id && m.from) msgs.push(m); } catch (e) {} });
+      if (msgs.length) bnxWaMenuFallback_({ entry: [{ changes: [{ value: { metadata: {}, contacts: [], messages: msgs } }] }] }, cid);
+    } catch (e) {}
+  });
+}
 function bnxWaAutoTick() {
-  var lock = LockService.getScriptLock(); if (!lock.tryLock(5000)) return;
-  var t0 = Date.now(), P = PropertiesService.getScriptProperties(), all, n = 0;
+  /* V519: no automatic replay of stored inbound messages */
+  var C = CacheService.getScriptCache(), P = PropertiesService.getScriptProperties(), keys;
+  try { keys = P.getKeys().filter(function (k) { return k.indexOf('WAQ_') === 0; }); } catch (e) { return; }
+  if (!keys.length) return;
+  if (C.get('waauto_running')) return;
+  C.put('waauto_running', '1', 120);
+  var t0 = Date.now(), all = {}, n = 0;
   try {
-    all = P.getProperties();
+    keys.forEach(function (k) { var v = P.getProperty(k); if (v != null) all[k] = v; });
     Object.keys(all).filter(function (k) { return k.indexOf('WAQ_') === 0; }).sort(function (a, b) { return String(all[a]).length - String(all[b]).length; }).forEach(function (k) {
-      if (Date.now() - t0 > 240000 || n >= 40) return; n++;
+      if (Date.now() - t0 > 50000 || n >= 10) return; n++;
+      if (P.getProperty(k) == null) return;   /* another run already took it */
+      if (C.get('waclaim_' + k)) return; C.put('waclaim_' + k, '1', 120);
       var job = null; try { job = JSON.parse(all[k]); } catch (e) { P.deleteProperty(k); return; }
       if (Date.now() - (job.at || 0) > 12 * 3600e3) { P.deleteProperty(k); bnxWaaLog_(job.cid, { AT: new Date(), KIND: job.k, REF: job.ref, MOBILE: job.mob, STATUS: 'DROPPED', ERROR: 'older than 12 h' }); return; }
       var r; try { r = bnxWaaSend_(job); } catch (e) { r = { sent: false, error: String(e.message || e) }; }
@@ -5524,7 +5739,7 @@ function bnxWaAutoTick() {
         bnxWaaLog_(job.cid, { AT: new Date(), KIND: job.k, REF: job.ref, MOBILE: job.mob, NAME: job.name, AMOUNT: job.total, VIA: r.via || '', STATUS: r.sent ? 'SENT' : 'FAILED', ERROR: r.error || '', MSG_ID: r.id || '' });
       } else P.setProperty(k, JSON.stringify(job));
     });
-  } finally { lock.releaseLock(); }
+  } finally { try { C.remove('waauto_running'); } catch (e) {} }
 }
 function RUN_WA_AUTO_SETUP() {
   ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'bnxWaAutoTick') ScriptApp.deleteTrigger(t); });
@@ -5552,6 +5767,7 @@ function bnxWaAutoAction_(s, p, op) {
           else if (ty) out.inbound = { at: r[0] instanceof Date ? Utilities.formatDate(r[0], 'Asia/Kolkata', 'dd-MM HH:mm') : String(r[0]).slice(5, 16), from: String(r[2]).replace(/^(\d{4})\d{5}/, '$1xxxxx'), text: String(r[4]).slice(0, 40) }; });
       }
       out.hookLast = bnxWaaProp_(cid, 'WA_WEBHOOK_LAST_AT') || '';
+      try { var hl = JSON.parse(PropertiesService.getScriptProperties().getProperty('WA_HOOK_LOG') || '[]'); out.hookLog = hl.filter(function (x) { return x && x.type !== 'status'; }).slice(0, 6).map(function (x) { return { t: x.t, from: x.from, text: String(x.text || '').slice(0, 50), result: String(x.result || '').slice(0, 160) }; }); } catch (e) {}
     } catch (e) {}
     try { var sh = bnxPqDb_(cid, 'TRANSACTION').getSheetByName('WA_AUTO_LOG'); if (sh && sh.getLastRow() > 1) { var n = Math.min(30, sh.getLastRow() - 1), v = sh.getRange(sh.getLastRow() - n + 1, 1, n, BNX_WAA_LOGH.length).getValues();
       out.log = v.reverse().map(function (r) { var o = {}; BNX_WAA_LOGH.forEach(function (k, i) { o[k] = r[i] instanceof Date ? Utilities.formatDate(r[i], 'Asia/Kolkata', 'dd-MM HH:mm') : r[i]; }); o.MOBILE = String(o.MOBILE).replace(/^(\d{2})\d{5}/, '$1xxxxx'); var d0 = st[String(o.MSG_ID || '')]; if (d0) { o.DELIVERY = d0.s; if (d0.e) o.ERROR = d0.e; } else if (o.STATUS === 'SENT') o.DELIVERY = 'no tick yet'; return o; }); } } catch (e) {}
@@ -5567,6 +5783,7 @@ function bnxWaAutoAction_(s, p, op) {
     if (p.trigger) { try { RUN_WA_AUTO_SETUP(); } catch (e) { return { success: true, data: o, warning: 'Saved, but the 1-minute sender could not be switched on here — run RUN_WA_AUTO_SETUP once in Apps Script (' + e.message + ')' }; } }
     return { success: true, data: o };
   }
+  if (op === 'CONTACTS') { var names=bnxWaiNames504_(cid); return {success:true,data:{contacts:Object.keys(names).sort().map(function(m){return {mobile:m,name:names[m],last:'',at:0,tags:[]};})}}; }
   if (op === 'TEMPLATES') {
     if (typeof bnxGgTemplateCreate_ !== 'function') return { success: false, error: 'Guest growth suite.gs not in this project' };
     var menu = bnxWaaInfo_(cid).menu, res = [];
@@ -5637,7 +5854,7 @@ function bnxArPlateSave_(s, p) {
   if (!/OWNER|ADMIN|SUPER|DEVELOPER|MANAGER/i.test(String(s.ROLE || ''))) return { success: false, error: 'Only owner / admin / manager can set the plate' };
   var cid = String(s.CLIENT_ID || ''), id = String(p.itemId || '').trim().toUpperCase();
   if (!/^[A-Z0-9_-]{2,40}$/.test(id)) return { success: false, error: 'Item id missing' };
-  var lock = LockService.getScriptLock(); if (!lock.tryLock(15000)) return { success: false, error: 'Server busy — try again' };
+  var lock = LockService.getUserLock(); if (!lock.tryLock(10000)) return { success: false, error: 'Server busy — try again' };   /* not the script lock: bill saves never wait for this */
   try {
     var P = PropertiesService.getScriptProperties(), all = {}; try { all = JSON.parse(P.getProperty('ARPLATE_' + cid) || '{}') || {}; } catch (e) {}
     if (p.clear) delete all[id];
@@ -5658,4 +5875,909 @@ function bnxArWithPlates_(r, p) {
     if (r.data.item) { var q = pl[String(r.data.item.id).toUpperCase()]; if (q) r.data.item.plate = q; }
     if (Array.isArray(r.data.items)) r.data.items.forEach(function (it) { var q2 = pl[String(it.id).toUpperCase()]; if (q2) it.plate = q2; }); } } catch (e) {}
   return r;
+}
+
+
+/* =====================================================================================================
+ *  2026-11-27 RUN_DIAG_DSR — "DSR 23 shows, 24 and 25 not shown" (bills ARE in BILL_MASTER: 24th 27 bills ₹95,354,
+ *  25th 43 bills ₹1,65,098). Runs the DSR month exactly as the page asks for it, without the cache, and logs how long the
+ *  server takes and what each day returns. If this is fast and correct, the page problem is the busy server (Core ✗);
+ *  if it errors, the log shows the line.   Editor → choose RUN_DIAG_DSR → ▶ Run → Execution log.
+ * ===================================================================================================== */
+function RUN_DIAG_DSR() {
+  var CID = 'CL00010', now = new Date(), y = +Utilities.formatDate(now, 'Asia/Kolkata', 'yyyy'), m = +Utilities.formatDate(now, 'Asia/Kolkata', 'M');
+  var out = [], t0 = Date.now(), r;
+  try { r = bnxGetDsrMatrix_impl_({ CLIENT_ID: CID, ROLE: 'ADMIN' }, { year: y, month: m, hardRefresh: true }); } catch (e) { out.push('❌ GET_DSR_MATRIX threw: ' + (e && e.stack || e)); }
+  out.push('GET_DSR_MATRIX ' + y + '-' + m + ' took ' + ((Date.now() - t0) / 1000).toFixed(1) + ' s · success=' + (r && r.success) + (r && r.error ? ' · error=' + r.error : ''));
+  if (r && r.data && r.data.byDay) Object.keys(r.data.byDay).sort().forEach(function (d) { var x = r.data.byDay[d]; if (x.bills || x.netSale) out.push('  ' + d + ': bills ' + x.bills + ' · net ' + Math.round(x.netSale) + ' · cash ' + Math.round(x.cash) + ' · card ' + Math.round(x.iciciCard) + ' · upi ' + Math.round(x.iciciGpay)); });
+  try { var q = PropertiesService.getScriptProperties().getKeys().filter(function (k) { return k.indexOf('WAQ_') === 0; }).length; out.push('Auto-WhatsApp jobs waiting: ' + q); } catch (e) {}
+  try { out.push('Triggers: ' + ScriptApp.getProjectTriggers().map(function (t) { return t.getHandlerFunction(); }).join(', ')); } catch (e) {}
+  Logger.log(out.join('\n')); return out;
+}
+
+
+/* =====================================================================================================
+ *  2026-11-27 PERMISSIONS BY ROLE (Settings › Role Access ticks, saved in MASTER › ROLE_ACCESS)
+ *  social      📣 upload welcome video, events, posters, WhatsApp campaigns, website extras
+ *  crm         👥 view CRM · crm-edit ✏️ add / edit · crm-delete 🗑 delete
+ *  Owner / admin / MD / CEO / super admin / developer: always yes. A role with no saved rule, or a rule saved before these
+ *  ticks existed (no "perm-v2" marker): null = unchanged behaviour.
+ * ===================================================================================================== */
+var BNX_PERM_BOSS = ['SUPER_ADMIN', 'DEVELOPER', 'OWNER', 'ADMIN', 'MD', 'CEO'];
+var BNX_PERM_ACT = { QR_PROMO_SAVE_VIDEO: 'social', QR_PROMO_DELETE_VIDEO: 'social', QR_PROMO_SAVE_EVENT: 'social', QR_PROMO_DELETE_EVENT: 'social',
+  QR_PROMO_SAVE_EVENTS: 'social', QR_PROMO_UPLOAD_INIT: 'social', QR_PROMO_UPLOAD_CHUNK: 'social',
+  GG_CAMPAIGN_CREATE: 'social', GG_CAMPAIGN_RUN: 'social', GG_CAMPAIGN_RESUME: 'social', GG_CAMPAIGN_CANCEL: 'social' };
+function bnxRoleKey_(r) { return String(r || '').trim().toUpperCase().replace(/[-_\s]+/g, '_'); }
+function bnxPerm_(s, perm) {
+  var rk = bnxRoleKey_(s && (s.ROLE || s.role)); if (BNX_PERM_BOSS.indexOf(rk) >= 0) return true;
+  if (/^SOCIAL_MEDIA_(MANAGER|EXECUTIVE)$/.test(rk) && perm === 'social') return true;
+  var m = null; try { var g = bnxRoleAccessGet_(s, {}); m = g && g.data && g.data.map; } catch (e) {}
+  if (!m) return null;
+  var L = null; Object.keys(m).some(function (k) { if (bnxRoleKey_(k) === rk) { L = m[k]; return true; } return false; });
+  if (!Array.isArray(L)) return null;
+  L = L.map(function (x) { return String(x).toLowerCase(); });
+  if (L.indexOf('perm-v2') < 0) return null;
+  if (perm === 'crm') return L.indexOf('crm') >= 0 || L.indexOf('crm-edit') >= 0 || L.indexOf('crm-delete') >= 0;
+  return L.indexOf(perm) >= 0;
+}
+
+
+/* =====================================================================================================
+ *  2026-11-27 "IN WHATSAPP MENU NOT COME" — the guest sends "Hi, Send me the menu of HASHTAG SILIGURI …" and gets nothing.
+ *  The check-in handler (Guest growth suite) only answers the FIRST coded message (#CI-<client>-T5 / -C) of a visit; a second
+ *  scan / resend, a typed "menu" / "hi", or a message whose code was cut off got no reply (WA_HOOK_LOG: IGNORED / SAVED without
+ *  card). Now, after the handler ran, any menu request that did not get the menu card gets it (same card: logo, text, button
+ *  "Explore our menu"), at most once a minute per guest. Client: from the #CI code, else the WhatsApp number's mapping
+ *  (Script property WA_CLIENT_<phone_number_id>). The result is added to WA_HOOK_LOG (Growth Hub › Auto WhatsApp shows it).
+ * ===================================================================================================== */
+var BNX_WA_MENU_RE = /send me the menu|\bmenu\b|^\s*(hi+|hello|hey|hlo|namaste)\b/i;
+function bnxWaMenuFallback_(body) {
+  if (typeof bnxGgMenuReply_ !== 'function') return;
+  var P=PropertiesService.getScriptProperties(), C=CacheService.getScriptCache();
+  (body.entry||[]).forEach(function(en){(en.changes||[]).forEach(function(ch){
+    var v=ch.value||{}, pid=String(v.metadata&&v.metadata.phone_number_id||''), cid=String(P.getProperty('WA_CLIENT_'+pid)||'').trim().toUpperCase();
+    if(!/^\d{8,25}$/.test(pid)||!/^CL\d+$/.test(cid)||String(bnxWaaProp_(cid,'META_WA_PHONE_ID')||'').trim()!==pid)return;
+    var names={}; (v.contacts||[]).forEach(function(c){names[c.wa_id]=c.profile&&c.profile.name||'';});
+    (v.messages||[]).forEach(function(m){
+      if(!m||!m.id||!/^91[6-9]\d{9}$/.test(String(m.from))||!Number(m.timestamp)||Math.abs(Date.now()/1000-Number(m.timestamp))>300)return;
+      var text=String(m.text&&m.text.body||m.button&&m.button.text||m.interactive&&m.interactive.button_reply&&m.interactive.button_reply.title||'');
+      if(/#CI-/i.test(text)||!BNX_WA_MENU_RE.test(text))return;
+      var lock=LockService.getScriptLock(), key='wafb_'+m.id, mob=String(m.from).slice(2), throttle='wamenu_'+cid+'_'+mob;
+      if(!lock.tryLock(3000))return;
+      try { if(C.get(key)||C.get(throttle))return; C.put(key,'1',21600); C.put(throttle,'1',60); } finally {lock.releaseLock();}
+      var result; try { var sent=bnxGgMenuReply_(cid,mob,names[m.from]||'',{tableId:'',eventName:''}); result=sent&&sent.sent?'MENU CARD accepted':'MENU CARD FAILED: '+String(sent&&sent.error||'Unknown error').slice(0,120); } catch(e){result='MENU CARD FAILED';}
+      var lk=LockService.getScriptLock(); if(!lk.tryLock(3000))return;
+      try {var k='BNX519_WA_RECENT_'+cid, rows=[];try{rows=JSON.parse(P.getProperty(k)||'[]');}catch(e){} rows.unshift({time:Utilities.formatDate(new Date(),'Asia/Kolkata','MM-dd HH:mm:ss'),type:'menu',result:result,messageId:String(m.id)});P.setProperty(k,JSON.stringify(rows.slice(0,20)));}finally{lk.releaseLock();}
+    });
+  });});
+}
+/* Editor → RUN_WA_HOOK_LOG → ▶ Run: what happened to the last WhatsApp messages (menu sent / ignored / failed and why) */
+function RUN_WA_HOOK_LOG() {
+  var P = PropertiesService.getScriptProperties(), L = []; try { L = JSON.parse(P.getProperty('WA_HOOK_LOG') || '[]'); } catch (e) {}
+  var out = ['Last WhatsApp messages (newest first):'].concat(L.map(function (x) { return (x.t || '') + ' · ' + (x.from || '') + ' · "' + (x.text || '') + '" → ' + (x.result || x.type || ''); }));
+  out.push('Number → client: ' + P.getKeys().filter(function (k) { return k.indexOf('WA_CLIENT_') === 0; }).map(function (k) { return k + '=' + P.getProperty(k); }).join(', '));
+  Logger.log(out.join('\n')); return out;
+}
+
+
+/* =====================================================================================================
+ *  2026-11-27 "according same need — check every thing" (menu like the reference):
+ *   • logo: the menu showed "H" — COMPANY_SETTINGS has no LOGO_URL; the logo is in MASTER › CLIENT_ASSETS (KEY=LOGO, Drive
+ *     file, private). Public pages now get info.logoData (small image as data:, so the Drive file can stay private).
+ *   • dish photos: PUBLIC_MENU dropped every photo that is a website file (assets/item-images/<ID>.jpg — 775 of them in
+ *     ITEM_MASTER) and used only MENU_CARD_ITEMS' own column. A dish without a photo there now takes ITEM_MASTER's
+ *     IMAGE_URL (Drive / https / assets/… path; the pages resolve assets/ next to themselves).
+ * ===================================================================================================== */
+function bnxBrandLogo_(cid) {
+  var C = CacheService.getScriptCache(), ck = 'brandlogo_' + cid, hit = C.get(ck); if (hit !== null) return hit;
+  var out = '';
+  try {
+    var sh = SpreadsheetApp.openById(bnxGetClientDbIds_(cid).MASTER).getSheetByName('CLIENT_ASSETS');
+    if (sh && sh.getLastRow() > 1) {
+      var v = sh.getRange(1, 1, sh.getLastRow(), sh.getLastColumn()).getValues(), h = v[0].map(String), ki = h.indexOf('KEY'), ii = h.indexOf('IDX'), ci = h.indexOf('CLIENT_ID');
+      for (var r = 1; r < v.length; r++) if (String(v[r][ki]).toUpperCase() === 'LOGO' && (ci < 0 || !v[r][ci] || String(v[r][ci]) === cid)) {
+        var id = String(v[r][ii] || '').trim(); if (!/^[\w-]{20,}$/.test(id)) continue;
+        var f = DriveApp.getFileById(id), b = f.getBlob();
+        if (b.getBytes().length > 70000) { try { b = f.getThumbnail(); } catch (e) {} }
+        if (b && b.getBytes().length <= 70000) out = 'data:' + (b.getContentType() || 'image/png') + ';base64,' + Utilities.base64Encode(b.getBytes());
+        break;
+      }
+    }
+  } catch (e) { console.log('brand logo ' + cid + ': ' + e.message); }
+  try { C.put(ck, out, out ? 21600 : 1800); } catch (e) {}
+  return out;
+}
+function bnxPubMenuPhotos_(cid, d) {
+  var need = [].concat(d.food || [], d.bar || []).filter(function (i) { return !i.imageUrl && !i.photoRep; }); if (!need.length) return;
+  var sh = bnxClientSheet(cid, SHEETS.ITEM_MASTER); if (!sh || sh.getLastRow() < 2) return;
+  var h = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(String), ii = h.indexOf('ITEM_ID'), ni = h.indexOf('ITEM_NAME'), ui = h.indexOf('IMAGE_URL');
+  if (ui < 0) return;
+  var n = sh.getLastRow() - 1, col = function (i) { return i < 0 ? null : sh.getRange(2, i + 1, n, 1).getValues(); };
+  var I = col(ii), N = col(ni), U = col(ui), byId = {}, byName = {};
+  for (var r = 0; r < n; r++) { var u = String(U[r][0] || '').trim(); if (!/^(https:\/\/|assets\/item-images\/[\w.-]+$)/i.test(u)) continue;
+    if (I) byId[String(I[r][0]).toUpperCase()] = u; if (N) byName[String(N[r][0]).trim().toUpperCase()] = u; }
+  need.forEach(function (i) { var u = byId[String(i.id || '').toUpperCase()] || byName[String(i.name || '').trim().toUpperCase()]; if (u) i.imageUrl = u; });
+}
+
+
+/* =====================================================================================================
+ *  2026-11-27 QR GUEST ORDER — SAVE_ORDER from customer-order.html without a staff login
+ * ===================================================================================================== */
+function bnxGuestOrder_(p) {
+  var cid = String(p.clientId || '').trim().toUpperCase();
+  if (!/^[A-Z0-9_-]{3,30}$/.test(cid)) return { success: false, error: 'Restaurant code missing in the QR link' };
+  var C = CacheService.getScriptCache(), who = String(p.scanKey || p.mobileNo || p.tableId || 'anon').replace(/[^\w-]/g, '').slice(0, 60);
+  var k1 = 'gord_' + cid + '_' + who, k2 = 'gordc_' + cid, n1 = Number(C.get(k1) || 0), n2 = Number(C.get(k2) || 0);
+  if (n1 >= 8) return { success: false, error: 'Too many orders from this phone — please ask a staff member' };
+  if (n2 >= 300) return { success: false, error: 'Ordering is busy — please ask a staff member' };
+  if (p.requestId) { var dup = C.get('gordreq_' + cid + '_' + String(p.requestId).slice(0, 80)); if (dup) return JSON.parse(dup); }
+  /* prices and names from the server's own menu */
+  var menu = null;
+  try {
+    if (typeof bnxPublicMenuFastOut_ === 'function') {
+      var envelope = JSON.parse(bnxPublicMenuFastOut_(cid).getContent());
+      if (envelope.success && envelope.data && Array.isArray(envelope.data.food) && Array.isArray(envelope.data.bar)) menu = envelope.data;
+    }
+    if (!menu && typeof bnxPublicMenuOut_ === 'function') { var fallback = JSON.parse(bnxPublicMenuOut_(cid).getContent()); if (fallback.success) menu = fallback.data; }
+    if (!menu && typeof bnxPublicMenu_ === 'function') { var raw = bnxPublicMenu_(cid); menu = raw.data || raw; }
+    if (!menu || !Array.isArray(menu.food) || !Array.isArray(menu.bar)) throw new Error('Invalid menu shape');
+  } catch (e) { return {success:false,error:'Live menu unavailable — please refresh'}; }
+  var M = Object.create(null), bar = Object.create(null);
+  function key(v){return String(v == null ? '' : v).trim().toUpperCase();}
+  function add(i,isBar){
+    var id=String(i.ITEM_ID || i.itemId || i.id || '').trim(); if(!id) return;
+    var status=String(i.avail === false ? 'false' : (i.availabilityStatus || i.AVAILABILITY_STATUS || '')).toLowerCase();
+    if (/^(false|0|no|unavailable|sold out|sold_out|inactive)$/.test(status)) return;
+    var m=Object.assign({},i,{id:id,name:i.name||i.ITEM_NAME||i.itemName,price:i.price!=null?i.price:(i.SELLING_RATE!=null?i.SELLING_RATE:i.rate),category:i.category||i.categoryName||i.CATEGORY||''});
+    var k=key(id); if(M[k] && (Number(M[k].price)!==Number(m.price)||M[k].name!==m.name||!!bar[k]!==isBar)){M[k]=null;return;} if(Object.prototype.hasOwnProperty.call(M,k)&&!M[k])return;
+    M[k]=m; bar[k]=isBar;
+  }
+  menu.food.forEach(function(i){add(i,false);}); menu.bar.forEach(function(i){add(i,true);});
+  var requested=Array.isArray(p.items)?p.items:[];
+  if(!requested.length || requested.length>40) return {success:false,error:'Invalid cart size'};
+  var invalid=[];
+  var items = [], total = 0, taxT = 0;
+  requested.forEach(function (it) {
+    var id = key(it.ITEM_ID || it.itemId || it.id), m = M[id];
+    var q = Number(it.QUANTITY || it.qty); if (!m || !Number.isInteger(q) || !(q >= 1 && q <= 50) || !(Number(m.price) > 0)) { invalid.push(id); return; }
+    var r = Number(m.price), isBar = !!bar[key(m.id)], grp = String(m.category || '');
+    var tr = m.taxRate != null && m.taxRate !== '' ? Number(m.taxRate) : (isBar ? 0 : 0.05); if (tr > 1) tr = tr / 100;   /* 2026-11-27 GST on the QR order */
+    total += q * r; taxT += Math.round(q * r * tr * 100) / 100;
+    items.push({ id: String(m.id), ITEM_ID: String(m.id), itemId: String(m.id), name: m.name, ITEM_NAME: m.name, itemName: m.name, qty: q, QUANTITY: q, price: r, rate: r, RATE: r, amount: q * r, taxRate: tr, TAX_RATE: tr,
+      cat: grp, category: grp, itemGroupName: grp, ITEM_GROUP_NAME: grp, itemGroup: grp, group: grp, groupType: isBar ? 'BAR' : 'KITCHEN', GROUP_TYPE: isBar ? 'BAR' : 'KITCHEN' });
+  });
+  if (invalid.length || !items.length) return {success:false,code:'MENU_CHANGED',error:'Menu changed — refresh your cart',invalidItemIds:invalid};
+  if (p.tableId) {
+    try {
+      var ts=bnxPqDb_(cid,'MASTER').getSheetByName('TABLE_MASTER'), tv=ts.getDataRange().getValues(), th=tv.shift().map(key);
+      var ti=th.indexOf('TABLE_ID'), tn=th.indexOf('TABLE_NUMBER'), tc=th.indexOf('CLIENT_ID'), ta=th.indexOf('IS_ACTIVE');
+      if(ti<0||tn<0||tc<0||ta<0) throw new Error('Table schema');
+      var matches=tv.filter(function(row){return key(row[tc])===cid && /^(1|TRUE|YES|ACTIVE)$/.test(key(row[ta])) && (key(row[ti])===key(p.tableId)||key(row[tn])===key(p.tableId));});
+      if(matches.length!==1) return {success:false,error:'Table not found or ambiguous — ask your steward'};
+      p.tableId=String(matches[0][ti]);
+    } catch(e){return {success:false,error:'Table validation unavailable — ask your steward'};}
+  } else if (String(p.orderType).toUpperCase()!=='TAKEAWAY') return {success:false,error:'Select a table or Takeaway'};
+  var mob = String(p.mobileNo || p.customerMobile || '').replace(/\D/g, '').slice(-10); if (!/^[6-9]\d{9}$/.test(mob)) mob = '';
+  var bd = Utilities.formatDate(new Date(Date.now() - 6 * 3600e3), 'Asia/Kolkata', 'yyyy-MM-dd');
+  var clean = { requestId: String(p.requestId || ('cust-' + Date.now())).slice(0, 100), tableId: String(p.tableId || '').replace(/[^\w-]/g, '').slice(0, 12),
+    orderSource: 'CUSTOMER', ORDER_SOURCE: 'CUSTOMER', orderType: p.tableId ? 'DINEIN' : 'TAKEAWAY', customerName: String(p.customerName || 'Guest').slice(0, 60), CUSTOMER_NAME: String(p.customerName || 'Guest').slice(0, 60),
+    mobileNo: mob, customerMobile: mob, CUSTOMER_MOBILE: mob, scanKey: String(p.scanKey || '').slice(0, 80), notes: String(p.notes || '').slice(0, 300), items: items,
+    redeemedPoints: 0, redeemedDiscount: 0, subTotal: Math.round(total * 100) / 100, taxAmount: Math.round(taxT * 100) / 100, billAmount: Math.round((total + taxT)) , notifyOptIn: !!p.notifyOptIn,
+    orderDate: bd, businessDate: bd, BUSINESS_DATE: bd, orderTime: Utilities.formatDate(new Date(), 'Asia/Kolkata', 'HH:mm'), clientId: cid };
+  if (p.__queue !== false) return bnxQrReqAdd_(cid, clean, function () { C.put(k1, String(n1 + 1), 3600); C.put(k2, String(n2 + 1), 3600); });   /* 2026-11-27: steward confirms first */
+  var session = { CLIENT_ID: cid, USER_ID: 'QR_GUEST', LOCATION_ID: '', locationId: '', FULL_NAME: 'QR Guest', ROLE: 'GUEST', USERNAME: 'QR_GUEST' };
+  var r = bnxSaveOrder(session, clean);
+  if (r && r.success !== false) {
+    C.put(k1, String(n1 + 1), 3600); C.put(k2, String(n2 + 1), 3600);
+    try { C.put('gordreq_' + cid + '_' + clean.requestId, JSON.stringify(r).slice(0, 90000), 1800); } catch (e) {}
+    r.__payload = clean; r.billAmount = clean.billAmount;
+  }
+  return r;
+}
+
+
+/* =====================================================================================================
+ *  2026-11-27 QZ TRAY "Cannot verify trust · Invalid Signature" (Allow pops up on every print)
+ *  QZ Tray hashes each request and asks the page to sign that hash (toSign); the page sent the raw request instead, so the
+ *  signature never matched. QZ_SIGN now signs the hash with the key kept in Script Properties (BNX_QZ_PRIVATE_KEY) using
+ *  SHA256 (what the page tells QZ). QZ_TRUST_GET tells the page signing is ready + the matching certificate (Script property
+ *  BNX_QZ_CERT if set — else the page's own certificate). The key never leaves the server.
+ * ===================================================================================================== */
+function bnxQzKey_() { var k = PropertiesService.getScriptProperties().getProperty('BNX_QZ_PRIVATE_KEY') || ''; return /-----BEGIN PRIVATE KEY-----/.test(k) ? k : ''; }
+function bnxQzTrust2_(s, p) {
+  if (!s || !s.CLIENT_ID) return { success: false, error: 'Login required' };
+  var k = bnxQzKey_(); if (!k) return { success: true, data: { signing: false, reason: 'BNX_QZ_PRIVATE_KEY not set (run RUN_QZ_TrustSetup once)' } };
+  return { success: true, data: { signing: true, certificate: PropertiesService.getScriptProperties().getProperty('BNX_QZ_CERT') || '', algo: 'SHA256' } };
+}
+function bnxQzSign2_(s, p) {
+  if (!s || !s.CLIENT_ID) return { success: false, error: 'Login required' };
+  var k = bnxQzKey_(); if (!k) return { success: false, error: 'QZ signing key not set on the server' };
+  var msg = String((p && (p.toSign || p.message)) || ''); if (!msg || msg.length > 20000) return { success: false, error: 'Nothing to sign' };
+  var algo = String(p.algo || 'SHA256').toUpperCase(), sig;
+  try { sig = algo === 'SHA512' ? Utilities.computeRsaSha512Signature(msg, k) : algo === 'SHA1' ? Utilities.computeRsaSignature(Utilities.RsaAlgorithm.RSA_SHA_1, msg, k) : Utilities.computeRsaSha256Signature(msg, k); }
+  catch (e) { return { success: false, error: 'Signing failed: ' + e.message }; }
+  return { success: true, data: { signature: Utilities.base64Encode(sig) } };
+}
+/* Editor → RUN_QZ_CHECK: is the key there and does it match the certificate the pages use? */
+function RUN_QZ_CHECK() {
+  var k = bnxQzKey_(), out = ['Key in Script Properties: ' + (k ? 'yes (' + k.length + ' chars)' : 'NO — run RUN_QZ_TrustSetup')];
+  if (k) { try { var sg = Utilities.computeRsaSha256Signature('bnx-test', k); out.push('Test signature OK (' + Utilities.base64Encode(sg).length + ' chars)'); } catch (e) { out.push('Signing FAILED: ' + e.message); } }
+  out.push('BNX_QZ_CERT property: ' + (PropertiesService.getScriptProperties().getProperty('BNX_QZ_CERT') ? 'set' : 'not set (pages use their built-in certificate)'));
+  Logger.log(out.join('\n')); return out;
+}
+
+
+/* =====================================================================================================
+ *  2026-11-27 OWNER'S MENU SHEET → MASTER DB (auto sync)
+ *  The owner edits one Google Sheet (Hashtag: "Hashtag Menu", Sheet1):
+ *    Section | Items | Description | Price (₹) | Variants / Choices | Notes / Add-ons | Google Drive Link (photo)
+ *  Every 15 min (only when the sheet changed) it updates the client's MASTER DB:
+ *    · MENU_CARD_ITEMS: DESCRIPTION, VARIANTS, ADDONS, PRODUCT_IMAGE_URL (+ SOURCE tag) — matched by item name
+ *    · ITEM_MASTER: IMAGE_URL, DRIVE_FILE_ID, IMAGE_SOURCE=MENU_SHEET, IMAGE_STATUS, IMAGE_UPDATED_AT
+ *    · PRICES are NOT changed unless Script property MENU_SYNC_PRICES_<client> = YES (differences always logged)
+ *    · Items in the sheet that are not in the POS are listed in MENU_SHEET_SYNC_LOG (never auto-created: no tax / kitchen set)
+ *  Editor: RUN_MENU_SHEET_SYNC_SETUP (once) — creates the trigger;  RUN_MENU_SHEET_SYNC — run now and see the log.
+ *  Another client: Script property MENU_SHEET_<CLIENTID> = <sheet id>, then run the setup again.
+ *  No script lock (the DSR lesson): one cache flag per client so ticks never pile up.
+ * ===================================================================================================== */
+var BNX_MENU_SHEETS_DEFAULT_ = { CL00010: '1FQaAnjoevOTVkwLmwQGz3cCuWXe42pKypOvLcDSHAhQ' };
+function bnxMenuSheetMap_() {
+  var P = PropertiesService.getScriptProperties().getProperties(), m = {};
+  Object.keys(BNX_MENU_SHEETS_DEFAULT_).forEach(function (c) { m[c] = BNX_MENU_SHEETS_DEFAULT_[c]; });
+  Object.keys(P).forEach(function (k) { var x = /^MENU_SHEET_([A-Z0-9_-]+)$/.exec(k); if (x && /^[\w-]{25,}$/.test(P[k])) m[x[1]] = P[k]; });
+  return m;
+}
+function bnxMsNorm_(t) { return String(t || '').toUpperCase().replace(/&/g, ' AND ').replace(/[^A-Z0-9]+/g, ''); }
+function bnxMsDriveId_(u) { u = String(u || '').trim(); var x = /\/d\/([\w-]{20,})/.exec(u) || /[?&]id=([\w-]{20,})/.exec(u) || /^([\w-]{25,})$/.exec(u); return x ? x[1] : ''; }
+function bnxMenuSheetSync_(cid, force) {
+  cid = String(cid || '').toUpperCase(); var id = bnxMenuSheetMap_()[cid]; if (!id) return { success: false, error: 'No menu sheet set for ' + cid };
+  var C = CacheService.getScriptCache(), flag = 'mssync_' + cid; if (C.get(flag) && !force) return { success: true, skipped: 'already running' };
+  C.put(flag, '1', 300);
+  try {
+    /* 2026-11-27: every tab of the sheet (Food, Drinks …) in tab order; a tab named Drinks / Bar / Liquor / Beverages goes to the
+       bar menu (BAR_MENU_CARD), the rest to MENU_CARD_ITEMS. Headers are found by name: Section|Category · Item(s)|Item Name ·
+       Description|Details · Price · Variants|Choices · Notes|Add-ons · Google Drive Link (photo). Order = tab, then row. */
+    var src = SpreadsheetApp.openById(id), tabs = src.getSheets().filter(function (t) { try { return !t.isSheetHidden(); } catch (e) { return true; } });
+    var all = tabs.map(function (t) { return { n: t.getName(), v: t.getDataRange().getDisplayValues() }; }).filter(function (t) { return t.v.length > 1; });
+    if (!all.length) return { success: false, error: 'Menu sheet is empty' };
+    var hash = Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, JSON.stringify(all))), PR = PropertiesService.getScriptProperties();
+    if (!force && PR.getProperty('MENU_SHEET_HASH_' + cid) === hash) return { success: true, skipped: 'no change' };
+    var wantF = {}, wantB = {}, order = [], tabLog = [];
+    all.forEach(function (T) {
+      var v = T.v, bar = /drink|bar|liquor|bev|cocktail|wine|beer|spirit/i.test(T.n), want = bar ? wantB : wantF;
+      var hh = v[0].map(function (x) { return String(x).trim(); }), col = function (re) { for (var i = 0; i < hh.length; i++) if (re.test(hh[i])) return i; return -1; };
+      var cS = col(/^(section|category|group)/i), cI = col(/^item/i), cD = col(/^(desc|detail)/i), cP = col(/^price|rate|mrp/i), cV = col(/variant|choice/i), cA = col(/^(notes|add)/i), cG = col(/drive|photo|image|link/i);
+      if (cA === cD) cA = -1;
+      if (cI < 0) { tabLog.push(T.n + ': no "Item" column — skipped'); return; }
+      var sec = '', n = 0;
+      for (var r = 1; r < v.length; r++) {
+        var row = v[r], nm = String(row[cI] || '').trim(); if (cS >= 0 && String(row[cS] || '').trim()) sec = String(row[cS]).trim();
+        if (!nm) continue; var k = bnxMsNorm_(nm); if (!k || want[k]) continue;
+        var pr = cP >= 0 ? String(row[cP] || '').replace(/,/g, '') : '', nums = (pr.match(/\d+(\.\d+)?/g) || []).map(Number);
+        want[k] = { name: nm, sec: sec, tab: T.n, bar: bar, desc: cD >= 0 ? String(row[cD] || '').trim().slice(0, 300) : '', price: nums.length === 1 ? nums[0] : 0, priceText: pr.trim(),
+          variants: cV >= 0 ? String(row[cV] || '').trim().slice(0, 300) : '', addons: cA >= 0 ? String(row[cA] || '').trim().slice(0, 300) : '', drive: cG >= 0 ? bnxMsDriveId_(row[cG]) : '', row: r + 1, sort: order.length + 1 };
+        order.push(want[k]); n++;
+      }
+      tabLog.push(T.n + ': ' + n + ' items' + (bar ? ' (bar menu)' : ' (food menu)'));
+    });
+    var secs = []; order.forEach(function (w) { if (w.sec && secs.indexOf(w.sec) < 0) secs.push(w.sec); });
+    var ss = bnxPqDb_(cid, 'MASTER'), log = [], hit = {}, now = new Date(), prices = String(PR.getProperty('MENU_SYNC_PRICES_' + cid) || '').toUpperCase() === 'YES';
+    var shared = {}, share = function (fid) { if (!fid || shared[fid]) return; shared[fid] = 1; try { var f = DriveApp.getFileById(fid); if (f.getSharingAccess() !== DriveApp.Access.ANYONE_WITH_LINK && f.getSharingAccess() !== DriveApp.Access.ANYONE) f.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (e) { log.push('Photo not shareable: ' + fid + ' — share it "Anyone with the link" (' + e.message + ')'); } };
+    var img = function (fid) { return 'https://lh3.googleusercontent.com/d/' + fid + '=w800'; };
+    /* columns are written whole (one setValues per column) and only when something changed */
+    var alias = function (t) { return bnxMsNorm_(String(t || '').replace(/\(?\s*\d+\s*(ML|CL|L)\s*\)?\s*$/i, '').replace(/\b(BTL|BOTTLE|MRP|PEG)\b/gi, '')); };
+    var upd = function (tab, nameK, map, want) {
+      var t = ss.getSheetByName(tab); if (!t || t.getLastRow() < 2) { log.push(tab + ': tab missing'); return 0; }
+      var d = t.getDataRange().getValues(), h = d[0].map(function (x) { return String(x || '').trim().toUpperCase(); }), ni = h.indexOf(nameK), cc = h.indexOf('CLIENT_ID'), n = 0;
+      if (ni < 0) return 0;
+      var C2 = {}, ensure = function (name) { var i = h.indexOf(name); if (i < 0) { i = h.length; h.push(name); t.getRange(1, i + 1).setValue(name); } if (!C2[name]) { C2[name] = { i: i, vals: d.slice(1).map(function (x) { return [i < x.length ? x[i] : '']; }), dirty: false }; } return C2[name]; };
+      for (var r2 = 1; r2 < d.length; r2++) {
+        if (cc >= 0 && d[r2][cc] && String(d[r2][cc]).toUpperCase() !== cid) continue;
+        var k2 = bnxMsNorm_(d[r2][ni]), w = want[k2], al = false; if (!w) { w = want[alias(d[r2][ni])]; al = !!w; } if (!w) continue; hit[w.bar + ':' + bnxMsNorm_(w.name)] = 1;
+        if (al) w = Object.assign({}, w, { price: 0, aliasOf: true });   /* 30 ml / 60 ml / bottle rows: same photo + text, never the price */
+        var set = function (name, val) { if (val === '' || val == null) return; var c = ensure(name), cur = c.vals[r2 - 1][0]; if (String(cur) !== String(val)) { c.vals[r2 - 1][0] = val; c.dirty = true; n++; } };
+        map(w, set, d[r2], h);
+      }
+      Object.keys(C2).forEach(function (name) { var c = C2[name]; if (c.dirty) t.getRange(2, c.i + 1, c.vals.length, 1).setValues(c.vals); });
+      log.push(tab + ': ' + n + ' cell(s) updated'); return n;
+    };
+    var diffs = [];
+    upd('BAR_MENU_CARD', 'ITEM_NAME', function (w, set, row, h) {
+      if (!w.aliasOf) set('MENU_SORT', w.sort); set('DESCRIPTION', w.desc); set('VARIANTS', w.variants); set('ADDONS', w.addons);
+      if (w.drive) { share(w.drive); set('PRODUCT_IMAGE_URL', img(w.drive)); set('IMAGE_SOURCE', 'MENU_SHEET'); }
+      var pi = h.indexOf('SERVING_PRICE'); if (w.price && pi >= 0 && Number(row[pi]) !== w.price) { diffs.push(w.name + ': bar menu ' + row[pi] + ' · sheet ' + w.priceText); if (prices) set('SERVING_PRICE', w.price); }
+    }, wantB);
+    upd('MENU_CARD_ITEMS', 'MENU_ITEM_NAME', function (w, set, row, h) {
+      set('MENU_SORT', w.sort); set('DESCRIPTION', w.desc); set('VARIANTS', w.variants); set('ADDONS', w.addons);
+      if (w.drive) { share(w.drive); set('PRODUCT_IMAGE_URL', img(w.drive)); set('IMAGE_SOURCE', 'MENU_SHEET'); }
+      var pi = h.indexOf('PRICE'); if (w.price && pi >= 0 && Number(row[pi]) !== w.price) { diffs.push(w.name + ': POS ' + row[pi] + ' · sheet ' + w.priceText); if (prices) set('PRICE', w.price); }
+    }, wantF);
+    upd('ITEM_MASTER', 'ITEM_NAME', function (w, set, row, h) {
+      if (!w.aliasOf) set('MENU_SORT_ORDER', w.sort);
+      if (w.drive) { set('IMAGE_URL', img(w.drive)); set('DRIVE_FILE_ID', w.drive); set('IMAGE_SOURCE', 'MENU_SHEET'); set('IMAGE_STATUS', 'READY_DRIVE'); set('IMAGE_UPDATED_AT', now); }
+      var pi = h.indexOf('SELLING_RATE'); if (w.price && pi >= 0 && Number(row[pi]) !== w.price) { diffs.push(w.name + ': Item Master ' + row[pi] + ' · sheet ' + w.priceText); if (prices) set('SELLING_RATE', w.price); }
+    }, Object.assign({}, wantB, wantF));
+    var miss = order.filter(function (w) { return !hit[w.bar + ':' + bnxMsNorm_(w.name)]; }).map(function (w) { return w.name + ' (' + w.tab + ' row ' + w.row + ', ' + w.sec + ')'; });
+    log.unshift(tabLog.join(' · '));
+    if (diffs.length) log.push((prices ? 'PRICES UPDATED: ' : 'PRICE DIFFERENCES (not changed — set Script property MENU_SYNC_PRICES_' + cid + ' = YES to let the sheet set prices): ') + diffs.length + '\n  ' + diffs.join('\n  '));
+    if (miss.length) log.push('NOT IN POS (add them in Item Master, then they sync): ' + miss.length + '\n  ' + miss.join('\n  '));
+    log.push('Sheet rows: ' + order.length + ' · matched: ' + (order.length - miss.length));
+    PR.setProperty('MENU_SECTION_ORDER_' + cid, JSON.stringify(secs.slice(0, 120)));
+    PR.setProperty('MENU_SHEET_HASH_' + cid, hash);
+    PR.setProperty('MENU_SHEET_LAST_' + cid, JSON.stringify({ t: now.toISOString(), rows: order.length, matched: order.length - miss.length, miss: miss.length, diffs: diffs.length }));
+    try { var lg = ss.getSheetByName('MENU_SHEET_SYNC_LOG') || ss.insertSheet('MENU_SHEET_SYNC_LOG'); if (lg.getLastRow() < 1) lg.appendRow(['TIME', 'CLIENT_ID', 'SUMMARY']); lg.appendRow([now, cid, log.join('\n').slice(0, 45000)]); if (lg.getLastRow() > 300) lg.deleteRows(2, lg.getLastRow() - 300); } catch (e) {}
+    try { if (typeof bnxArCacheClear_ === 'function') bnxArCacheClear_(cid); C.removeAll(['pubmenu_' + cid, 'gglanding_' + cid]); bnxReadCacheClear_('AR', cid); } catch (e) {}
+    return { success: true, log: log };
+  } catch (e) { return { success: false, error: e.message }; }
+  finally { C.remove(flag); }
+}
+function bnxMenuSheetSyncTick() {
+  var m = bnxMenuSheetMap_(), t0 = Date.now();
+  Object.keys(m).forEach(function (cid) { if (Date.now() - t0 > 240000) return; try { bnxMenuSheetSync_(cid, false); } catch (e) {} });
+}
+function bnxMenuSheetSyncAction_(s, p) {
+  if (!s || !s.CLIENT_ID) return { success: false, error: 'Login required' };
+  if (!/^(SUPER_ADMIN|DEVELOPER|OWNER|ADMIN|MD|CEO|MANAGER)$/i.test(String(s.ROLE || ''))) return { success: false, error: 'Only owner / admin / manager' };
+  var cid = String(s.CLIENT_ID).toUpperCase();
+  if (p && p.sheetId && /^[\w-]{25,60}$/.test(p.sheetId)) PropertiesService.getScriptProperties().setProperty('MENU_SHEET_' + cid, p.sheetId);
+  if (p && p.status) return { success: true, data: { sheetId: bnxMenuSheetMap_()[cid] || '', last: JSON.parse(PropertiesService.getScriptProperties().getProperty('MENU_SHEET_LAST_' + cid) || 'null') } };
+  return bnxMenuSheetSync_(cid, true);
+}
+function RUN_MENU_SHEET_SYNC() { var out = {}; Object.keys(bnxMenuSheetMap_()).forEach(function (c) { out[c] = bnxMenuSheetSync_(c, true); }); Logger.log(JSON.stringify(out, null, 1)); return out; }
+function RUN_MENU_SHEET_SYNC_SETUP() {
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'bnxMenuSheetSyncTick') ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger('bnxMenuSheetSyncTick').timeBased().everyMinutes(15).create();
+  return RUN_MENU_SHEET_SYNC();
+}
+
+/* read-cache families: reads are cached, every other action of the same family clears the family */
+var BNX_RC_READS_ = { QR_PROMO_GET: ['QRP', 120], MENU_AR_ADMIN_LIST: ['AR', 300], MENU_AR_LIST: ['AR', 300] };
+function bnxReadCache_(a) {
+  if (BNX_RC_READS_[a]) return { read: true, fam: BNX_RC_READS_[a][0], ttl: BNX_RC_READS_[a][1] };
+  if (/^QR_PROMO_/.test(a)) return { read: false, fam: 'QRP' };
+  if (/^MENU_AR_|^MENU_SHEET_SYNC$|^MENU_SECTION_PHOTO$|^SAVE_MENU_ITEM|^MENU_ITEM_|^ITEM_MASTER_|^SAVE_ITEM/.test(a)) return { read: false, fam: 'AR' };
+  return null;
+}
+function bnxReadCacheClear_(fam, cid) {
+  try { var QC = CacheService.getScriptCache(), k = 'rck_' + fam + '_' + cid, ks = JSON.parse(QC.get(k) || '[]'); if (ks.length) QC.removeAll(ks); QC.remove(k); } catch (e) {}
+}
+
+
+/* =====================================================================================================
+ *  2026-11-27 SECTION (MENU GROUP) PHOTOS — owner uploads one photo per section (dashboard › 3D / AR › 🖼 Section photos).
+ *  Stored in Drive folder "BNX Section Photos <client>" (anyone with the link can view), the map in Script property
+ *  SECPHOTO_<client> = {SECTIONKEY: {n: name, u: lh3 url, f: file id}}. Shown in the guest menu rail + section header.
+ * ===================================================================================================== */
+function bnxSecKey_(t) { return String(t || '').toUpperCase().replace(/&/g, ' AND ').replace(/[^A-Z0-9]+/g, ''); }
+function bnxSecMap_(cid) { try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('SECPHOTO_' + cid) || '{}') || {}; } catch (e) { return {}; } }
+function bnxSecPhotos_(cid) { var m = bnxSecMap_(cid), o = {}; Object.keys(m).forEach(function (k) { if (m[k] && m[k].u) o[k] = m[k].u; }); return o; }
+function bnxSecPhotoAction_(s, p) {
+  if (!s || !s.CLIENT_ID) return { success: false, error: 'Login required' };
+  var cid = String(s.CLIENT_ID).toUpperCase(), op = String(p.op || 'list'), m = bnxSecMap_(cid), PR = PropertiesService.getScriptProperties();
+  if (op === 'list') return { success: true, data: { photos: m } };
+  if (!/^(SUPER_ADMIN|DEVELOPER|OWNER|ADMIN|MD|CEO|MANAGER|SOCIAL_MEDIA|MARKETING)$/i.test(String(s.ROLE || ''))) return { success: false, error: 'Only owner / admin / manager / social media' };
+  var name = String(p.section || '').trim().slice(0, 80), k = bnxSecKey_(name); if (!k) return { success: false, error: 'Section missing' };
+  var lock = LockService.getUserLock(); lock.waitLock(15000);
+  try {
+    m = bnxSecMap_(cid);
+    if (op === 'delete') { if (m[k] && m[k].f) { try { DriveApp.getFileById(m[k].f).setTrashed(true); } catch (e) {} } delete m[k]; }
+    else if (op === 'save') {
+      var b64 = String(p.image || '').replace(/^data:image\/\w+;base64,/, ''); if (!b64 || b64.length > 2800000) return { success: false, error: 'Photo missing or too big (max ~2 MB)' };
+      var fn = 'BNX Section Photos ' + cid, it = DriveApp.getFoldersByName(fn), fo = it.hasNext() ? it.next() : DriveApp.createFolder(fn);
+      try { fo.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (e) {}
+      var f = fo.createFile(Utilities.newBlob(Utilities.base64Decode(b64), 'image/jpeg', k + '_' + Date.now() + '.jpg'));
+      try { f.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (e) {}
+      if (m[k] && m[k].f) { try { DriveApp.getFileById(m[k].f).setTrashed(true); } catch (e) {} }
+      m[k] = { n: name, f: f.getId(), u: 'https://lh3.googleusercontent.com/d/' + f.getId() + '=w800' };
+    } else return { success: false, error: 'Unknown op' };
+    PR.setProperty('SECPHOTO_' + cid, JSON.stringify(m));
+    try { CacheService.getScriptCache().removeAll(['pubmenu_' + cid, 'gglanding_' + cid]); if (typeof bnxArCacheClear_ === 'function') bnxArCacheClear_(cid); bnxReadCacheClear_('AR', cid); } catch (e) {}
+    return { success: true, data: { photos: m } };
+  } finally { try { lock.releaseLock(); } catch (e) {} }
+}
+
+
+/* =====================================================================================================
+ *  2026-11-27 CL00010 "payment failed · receiver's UPI ID is not available" (ticket / QR order UPI button)
+ *  Hashtag's UPI is an ICICI merchant POS id (ibkPOS.EP111062@icici). Such ids accept money only with the merchant's own
+ *  reference (tr) from the bank QR — the pages built links without it (or with a random one), so GPay / PhonePe refused.
+ *  Every guest-page answer now carries the bank's tr / mc in each UPI link + upiTr / upiMc / upiQr (the bank QR picture)
+ *  next to any field holding the restaurant's UPI id. Settings come from MASTER › CLIENT_ASSETS › UPI (as the bill QR).
+ * ===================================================================================================== */
+function bnxUpiMeta_(cid) {
+  cid = String(cid || '').toUpperCase(); if (!cid) return {};
+  var C = CacheService.getScriptCache(), k = 'upimeta_' + cid, hit = C.get(k); if (hit) { try { return JSON.parse(hit); } catch (e) {} }
+  var u = bnxRestaurantUpi_(cid) || {}; if (u.qrFile && /^[\w-]{20,}$/.test(u.qrFile)) u.qr = 'https://lh3.googleusercontent.com/d/' + u.qrFile + '=w600';
+  /* 2026-11-27 a bank POS / terminal UPI id (ibkPOS…@icici, EazyPay…) accepts money only when its printed QR is SCANNED — GPay /
+     PhonePe refuse it from a pay button ("receiver's UPI ID is not available"). Owner can give a normal UPI id for online pay:
+     Script property UPI_ONLINE_<CLIENT> = name@bank (optional "|Payee Name"). Without it the pages show the bank QR to scan. */
+  var on = String(PropertiesService.getScriptProperties().getProperty('UPI_ONLINE_' + cid) || '').split('|');
+  if (/^[\w.-]{2,256}@[A-Za-z][\w.]{1,63}$/.test(on[0] || '')) { u.online = on[0].trim(); u.onlinePn = (on[1] || u.pn || '').trim(); }
+  u.posOnly = !u.online && (!!u.tr || /^(ibkpos|ibk|eazypay|pos)\b|pos\./i.test(String(u.vpa || '')));
+  try { C.put(k, JSON.stringify(u), 300); } catch (e) {} return u;
+}
+function bnxUpiFixLink_(link, u) {
+  var m = /^upi:\/\/pay\?(.*)$/i.exec(String(link || '')); if (!m || !u.vpa) return link;
+  var q = {}, order = []; m[1].split('&').forEach(function (kv) { var i = kv.indexOf('='), kk = (i < 0 ? kv : kv.slice(0, i)), vv = i < 0 ? '' : kv.slice(i + 1); if (!kk) return; if (!(kk in q)) order.push(kk); q[kk] = vv; });
+  var pa = ''; try { pa = decodeURIComponent(q.pa || ''); } catch (e) { pa = q.pa || ''; }
+  if (pa.toLowerCase() !== String(u.vpa).toLowerCase()) return link;
+  if (u.online) { q.pa = encodeURIComponent(u.online).replace(/%40/g, '@'); if (u.onlinePn) { if (!('pn' in q)) order.push('pn'); q.pn = encodeURIComponent(u.onlinePn); } delete q.tr; order = order.filter(function (kk) { return kk !== 'tr' && kk !== 'mc'; }); if (!q.cu) { order.push('cu'); q.cu = 'INR'; } return 'upi://pay?' + order.map(function (kk) { return kk + '=' + q[kk]; }).join('&'); }
+  /* bank QR (decoded 2026-11-27): upi://pay?pa=ibkPOS.EP111062@icici&tr=EPYSSQREP111062 — the link is now that, plus the
+     amount: no own name / note / random reference, which merchant POS ids refuse */
+  if (u.tr) return 'upi://pay?pa=' + encodeURIComponent(u.vpa).replace(/%40/g, '@') + '&tr=' + encodeURIComponent(u.tr) + (u.mc ? '&mc=' + encodeURIComponent(u.mc) : '') + (q.am ? '&am=' + q.am : '') + '&cu=INR';
+  if (!q.cu) { order.push('cu'); q.cu = 'INR'; }
+  return 'upi://pay?' + order.map(function (kk) { return kk + '=' + q[kk]; }).join('&');
+}
+function bnxUpiFixObj_(cid, obj) {
+  try {
+    if (!obj || typeof obj !== 'object') return obj;
+    if (JSON.stringify(obj).length > 400000) return obj;
+    var u = bnxUpiMeta_(cid); if (!u.vpa) return obj;
+    var vl = String(u.vpa).toLowerCase(), walk = function (o, d) {
+      if (!o || typeof o !== 'object' || d > 6) return;
+      var hasVpa = false;
+      Object.keys(o).forEach(function (k) { var v = o[k];
+        if (typeof v === 'string') { if (/^upi:\/\/pay\?/i.test(v)) { o[k] = bnxUpiFixLink_(v, u); hasVpa = true; } else if (v.toLowerCase() === vl) hasVpa = true; }
+        else if (v && typeof v === 'object') walk(v, d + 1); });
+      if (hasVpa && !Array.isArray(o)) { if (u.online) { Object.keys(o).forEach(function (kk) { if (typeof o[kk] === 'string' && o[kk].toLowerCase() === vl) o[kk] = u.online; }); o.upiOnline = u.online; o.upiName = u.onlinePn || o.upiName; return; }
+        if (u.posOnly) o.upiQrOnly = true; if (u.tr && !o.upiTr) o.upiTr = u.tr; if (u.mc && !o.upiMc) o.upiMc = u.mc; if (u.qr && !o.upiQr) o.upiQr = u.qr; }
+    };
+    walk(obj, 0);
+  } catch (e) {}
+  return obj;
+}
+
+
+/* =====================================================================================================
+ *  2026-11-27 QR ORDER → STEWARD CONFIRM → KOT
+ *  Guest places the order (customer-order.html) → one row in MASTER › QR_ORDER_REQUESTS (status PENDING) — answered in ~1 s,
+ *  no kitchen write, so the phone never times out ("signal is aborted"). The steward app shows "🔔 QR orders" for its tables →
+ *  Accept loads the dishes into that table's order → steward taps Send KOT as usual (normal KOT print) → row CONFIRMED.
+ *  Reject → row REJECTED (guest sees it). The guest page shows Waiting… / Confirmed / Not accepted.
+ * ===================================================================================================== */
+var BNX_QRQ_HEAD_ = ['REQ_ID', 'CLIENT_ID', 'CREATED_AT', 'BUSINESS_DATE', 'TABLE_ID', 'ORDER_TYPE', 'CUSTOMER_NAME', 'CUSTOMER_MOBILE', 'NOTES', 'ITEMS_JSON', 'TOTAL', 'STATUS', 'STEWARD', 'ORDER_NO', 'UPDATED_AT', 'REASON'];
+function bnxQrqSheet_(cid) {
+  var ss = bnxPqDb_(cid, 'MASTER'), sh = ss.getSheetByName('QR_ORDER_REQUESTS');
+  if (!sh) { sh = ss.insertSheet('QR_ORDER_REQUESTS'); sh.getRange(1, 1, 1, BNX_QRQ_HEAD_.length).setValues([BNX_QRQ_HEAD_]); sh.setFrozenRows(1); }
+  return sh;
+}
+function bnxQrReqAdd_(cid, clean, count) {
+  var C = CacheService.getScriptCache(), rk = 'qrqrid_' + cid + '_' + clean.requestId, dup = C.get(rk); if (dup) return JSON.parse(dup);
+  var id = 'QR' + Utilities.formatDate(new Date(), 'Asia/Kolkata', 'ddHHmmss') + Math.floor(Math.random() * 90 + 10), now = new Date();
+  var items = clean.items.map(function (i) { return { id: i.ITEM_ID || i.itemId || i.id, name: i.ITEM_NAME || i.itemName || i.name, qty: Number(i.QUANTITY || i.qty) || 1, price: Number(i.RATE || i.rate || i.price) || 0, groupType: i.GROUP_TYPE || i.groupType || '', taxRate: Number(i.taxRate) || 0 }; });
+  var lock = LockService.getScriptLock(); if (!lock.tryLock(8000)) return { success: false, error: 'Busy — please tap Place order again' };
+  try { bnxQrqSheet_(cid).appendRow([id, cid, now, clean.businessDate, clean.tableId, clean.orderType, clean.customerName, clean.mobileNo, clean.notes, JSON.stringify(items), clean.billAmount, 'PENDING', '', '', now, '']); }
+  finally { lock.releaseLock(); }
+  try { count(); } catch (e) {}
+  var r = { success: true, queued: true, reqId: id, orderNo: id, status: 'PENDING', billAmount: clean.billAmount, subTotal: clean.subTotal, taxAmount: clean.taxAmount, message: 'Sent to your steward — they will confirm in a moment' };
+  try { bnxWaaQrHook_(cid, 'QRREQ', { REQ_ID: id, CUSTOMER_MOBILE: clean.mobileNo, CUSTOMER_NAME: clean.customerName, TABLE_ID: clean.tableId, TOTAL: clean.billAmount, ITEMS_JSON: JSON.stringify(items) }); } catch (e) {}
+  try { C.put(rk, JSON.stringify(r), 1800); C.put('qrqst_' + id, 'PENDING', 21600); C.put('qrqv_' + cid, String(Date.now()), 21600); } catch (e) {}
+  return r;
+}
+function bnxQrqRows_(cid, days) {
+  var sh = bnxQrqSheet_(cid), n = sh.getLastRow(); if (n < 2) return { sh: sh, rows: [] };
+  var from = Math.max(2, n - 300), v = sh.getRange(from, 1, n - from + 1, BNX_QRQ_HEAD_.length).getValues(), cut = Date.now() - (days || 1) * 864e5;
+  return { sh: sh, rows: v.map(function (r, i) { var o = { _row: from + i }; BNX_QRQ_HEAD_.forEach(function (h, j) { o[h] = r[j]; }); return o; }).filter(function (o) { return o.REQ_ID && new Date(o.CREATED_AT).getTime() >= cut; }) };
+}
+function bnxQrReqStatus_(p) {
+  var cid = String(p.clientId || '').toUpperCase(), id = String(p.reqId || '').replace(/[^\w-]/g, ''); if (!id || !cid) return { success: false, error: 'Missing order id' };
+  var C = CacheService.getScriptCache(), st = C.get('qrqst_' + id); if (st && st !== 'PENDING') { var x = st.split('|'); return { success: true, reqId: id, status: x[0], orderNo: x[1] || '', reason: x[2] || '' }; }
+  if (st === 'PENDING') return { success: true, reqId: id, status: 'PENDING' };
+  var o = bnxQrqRows_(cid, 2).rows.filter(function (r) { return r.REQ_ID === id; })[0]; if (!o) return { success: false, error: 'Order not found' };
+  return { success: true, reqId: id, status: o.STATUS, orderNo: o.ORDER_NO || '', reason: o.REASON || '' };
+}
+function bnxQrReqList_(s, p) {
+  var cid = String(s.CLIENT_ID).toUpperCase(), C = CacheService.getScriptCache(), v = C.get('qrqv_' + cid) || '0';
+  if (p.since && String(p.since) === v) return { success: true, data: { v: v, unchanged: true } };
+  var rows = bnxQrqRows_(cid, 1).rows.filter(function (r) { return p.all ? true : r.STATUS === 'PENDING'; }).map(function (r) {
+    var it = []; try { it = JSON.parse(r.ITEMS_JSON || '[]'); } catch (e) {}
+    return { reqId: r.REQ_ID, at: r.CREATED_AT instanceof Date ? r.CREATED_AT.toISOString() : String(r.CREATED_AT), table: String(r.TABLE_ID || ''), type: r.ORDER_TYPE, name: r.CUSTOMER_NAME, mobile: String(r.CUSTOMER_MOBILE || '').replace(/^(\d{2})\d{5}(\d{3})$/, '$1•••••$2'), notes: r.NOTES, items: it, total: Number(r.TOTAL) || 0, sub: it.reduce(function (a, i) { return a + (Number(i.qty) || 0) * (Number(i.price) || 0); }, 0), tax: it.reduce(function (a, i) { return a + Math.round((Number(i.qty) || 0) * (Number(i.price) || 0) * (Number(i.taxRate) || 0) * 100) / 100; }, 0), status: r.STATUS, steward: r.STEWARD, orderNo: r.ORDER_NO };
+  });
+  return { success: true, data: { v: v, orders: rows } };
+}
+function bnxQrReqSet_(s, p) {
+  var cid = String(s.CLIENT_ID).toUpperCase(), id = String(p.reqId || ''), st = String(p.status || '').toUpperCase();
+  if (!/^(ACCEPTED|CONFIRMED|REJECTED)$/.test(st)) return { success: false, error: 'Bad status' };
+  var lock = LockService.getScriptLock(); if (!lock.tryLock(10000)) return { success: false, error: 'Busy — try again' };
+  var after = null, res;
+  try {
+    var R = bnxQrqRows_(cid, 2), o = R.rows.filter(function (r) { return r.REQ_ID === id; })[0]; if (!o) return { success: false, error: 'Order not found' };
+    if (o.STATUS !== 'PENDING' && o.STATUS !== 'ACCEPTED') return { success: false, error: 'Already ' + o.STATUS + (o.STEWARD ? ' by ' + o.STEWARD : ''), status: o.STATUS };
+    if (o.STATUS === 'ACCEPTED' && st === 'ACCEPTED' && o.STEWARD && o.STEWARD !== String(s.FULL_NAME || s.USERNAME || s.USER_ID)) return { success: false, error: 'Already taken by ' + o.STEWARD };
+    var who = String(s.FULL_NAME || s.USERNAME || s.USER_ID || ''), c = function (h) { return BNX_QRQ_HEAD_.indexOf(h) + 1; };
+    R.sh.getRange(o._row, c('STATUS')).setValue(st); R.sh.getRange(o._row, c('STEWARD')).setValue(who); R.sh.getRange(o._row, c('UPDATED_AT')).setValue(new Date());
+    if (p.orderNo) R.sh.getRange(o._row, c('ORDER_NO')).setValue(String(p.orderNo).slice(0, 60));
+    if (p.reason) R.sh.getRange(o._row, c('REASON')).setValue(String(p.reason).slice(0, 200));
+    var C = CacheService.getScriptCache(); C.put('qrqst_' + id, st === 'ACCEPTED' ? 'PENDING' : st + '|' + String(p.orderNo || '') + '|' + String(p.reason || '').slice(0, 100), 21600); C.put('qrqv_' + cid, String(Date.now()), 21600);
+    if (st === 'ACCEPTED') C.put('qrqst_' + id, 'ACCEPTED|', 21600);
+    o.STEWARD = who; o.STATUS = st;
+    after = function () { try { if (st === 'CONFIRMED' || st === 'ACCEPTED') bnxWaaQrHook_(cid, 'ORDER', o, p.orderNo); else if (st === 'REJECTED') bnxWaaQrHook_(cid, 'QRREJ', o, '', p.reason); } catch (e) {} };
+    res = { success: true, reqId: id, status: st };
+  } finally { lock.releaseLock(); }
+  if (after) after();   /* WhatsApp sent after the lock is released — never holds up other saves */
+  return res;
+}
+
+
+/* =====================================================================================================
+ *  2026-11-27 AUTO WHATSAPP for guests — event tickets + QR orders (same queue / minute tick / log as invoices)
+ *   · ticket booked (sales page)  → 🎟 code + event + date + amount (+ "pay at the door / UPI")
+ *   · checked in at the door      → 🎉 welcome
+ *   · QR order sent               → ⏳ received, steward confirming
+ *   · steward confirmed (KOT)     → ✅ Order confirmed (template bnx_order_confirmed outside the 24-h window)
+ *   · steward rejected            → reason
+ *  Outside the 24-h chat window Meta needs an approved template: tickets use WA_AUTO cfg.ticketTpl (default
+ *  bnx_ticket_confirmed: {{1}} name {{2}} event {{3}} date {{4}} code {{5}} amount). Switch off: Script property
+ *  WA_AUTO_<client> = {"ticket":false} / {"qr":false}.
+ * ===================================================================================================== */
+function bnxWaaQueue_(job, now) {
+  var key = 'WAQ_' + job.cid + '_' + job.k.charAt(0) + job.k.charAt(job.k.length - 1) + '_' + String(job.dedupe || job.ref).replace(/[^A-Za-z0-9_-]/g, '');
+  var C = CacheService.getScriptCache(); try { if (C.get('wasent_' + key)) return; } catch (e) {}
+  job.at = Date.now(); job.tries = 0; if (!job.items) job.items = [];
+  /* 2026-11-27 "order accepted but no WhatsApp": guest messages go out at once (≈1 s), not on the next minute tick
+     (which never ran if RUN_WA_AUTO_SETUP was not done). Only if Meta fails is the job left for the tick to retry. */
+  if (now) { var r; try { r = bnxWaaSend_(job); } catch (e) { r = { sent: false, error: String(e.message || e) }; }
+    if (r.sent || /not configured|not in this project|Template name missing/i.test(r.error || '')) {
+      try { C.put('wasent_' + key, '1', 21600); } catch (e) {}
+      bnxWaaLog_(job.cid, { AT: new Date(), KIND: job.k, REF: job.ref, MOBILE: job.mob, NAME: job.name, AMOUNT: job.total, VIA: r.via || '', STATUS: r.sent ? 'SENT' : 'FAILED', ERROR: r.error || '', MSG_ID: r.id || '' });
+      return r; }
+    job.tries = 1; job.lastError = r.error || ''; }
+  PropertiesService.getScriptProperties().setProperty(key, JSON.stringify(job).slice(0, 8500));
+  return { sent: false, queued: true };
+}
+function bnxWaaTicketHook_(p, r, kind, now) {
+  var cid = String(p.clientId || '').toUpperCase(); if (!/^[A-Z0-9_-]{3,30}$/.test(cid)) return;
+  var cfg = bnxWaaCfg_(cid); if (!cfg.ticket || !r || r.success === false) return;
+  if (!kind && /^COUNTER$/i.test(String(p.source || ''))) return;   /* counter / door sale: the guest gets the one welcome + payment message at check-in */
+  var d = r.data && typeof r.data === 'object' && !Array.isArray(r.data) ? r.data : r;
+  var mob = bnxWaaMob_(p.mobileNo || d.MOBILE || d.MOBILE_NO || d.mobileNo || d.mobile); if (!mob) return;
+  var code = String(r.code || d.CODE || p.code || '').toUpperCase(); if (!code) return;
+  return bnxWaaQueue_({ k: kind || 'TICKET', cid: cid, mob: mob, name: String(p.customerName || d.NAME || '').slice(0, 60), ref: code, total: Number(r.amount || d.AMOUNT) || 0,
+    event: String(r.event || d.EVENT_TITLE || '').slice(0, 80), date: String(r.date || d.EVENT_DATE || '').slice(0, 20), time: String(r.time || d.EVENT_TIME || '').slice(0, 10),
+    qty: Number(r.qty || d.QTY) || 1, type: String(r.type || d.TYPE_NAME || '').slice(0, 40), status: String(r.status || d.STATUS || '').toUpperCase(), upi: String(r.upiLink || ''), pay: p.collect ? String(p.payMode || '').toUpperCase() : '' }, now);
+}
+function bnxWaaQrHook_(cid, kind, o, orderNo, reason) {
+  var cfg = bnxWaaCfg_(cid); if (!cfg.qr && kind !== 'ORDER') return; if (kind === 'ORDER' && !cfg.order) return;
+  var mob = bnxWaaMob_(o.CUSTOMER_MOBILE); if (!mob) return;
+  var it = []; try { it = JSON.parse(o.ITEMS_JSON || '[]'); } catch (e) {}
+  return bnxWaaQueue_({ k: kind, cid: cid, mob: mob, name: String(o.CUSTOMER_NAME || '').replace(/^Guest$/i, '').slice(0, 60), ref: String(orderNo || o.REQ_ID), dedupe: kind === 'ORDER' ? 'QR' + o.REQ_ID : '', total: Number(o.TOTAL) || 0,
+    table: String(o.TABLE_ID || ''), steward: String(o.STEWARD || '').slice(0, 40), qr: true, reason: String(reason || '').slice(0, 120), items: it.slice(0, 40).map(function (i) { var q = +i.qty || 0, pr = +i.price || 0; return [String(i.name || '').slice(0, 60), q, pr, q * pr]; }) }, kind !== 'QRREQ');
+}
+function bnxWaaSendGuest_(job, cfg, inf, first, list, cta) {
+  var hi = first ? 'Hi ' + first + ', ' : '', r, at = inf.name ? ' · ' + inf.name : '';
+  if (job.k === 'TICKET') {
+    var paid = /PAID|CHECKED/.test(job.status);
+    r = cta('🎟 *Your ticket' + (job.event ? ' — ' + job.event : '') + '*' + at + '\n\n' + hi + 'you are booked!\n' + (job.date ? '📅 ' + job.date + (job.time ? ' · ' + job.time : '') + '\n' : '') + '🎫 ' + job.qty + ' × ' + (job.type || 'Entry') + '\n🔑 Entry code: *' + job.ref + '*\n'
+      + (job.total ? (paid ? '✅ Paid ' + bnxWaaRs_(job.total) : '💰 To pay: ' + bnxWaaRs_(job.total) + ' — pay by UPI on the ticket page or at the door') + '\n' : '') + '\nShow this code at the entrance. See you there!');
+    if (bnxWaaWindowClosed_(r) && cfg.ticketTpl) { try { var t = bnxGgSendTemplate_(job.cid, job.mob, cfg.ticketTpl, cfg.lang, [first || 'Guest', job.event || (inf.name || 'our event'), (job.date || '-') + (job.time ? ' ' + job.time : ''), job.ref, job.total ? Number(job.total).toFixed(0) : '0']); r = { sent: true, id: String(t).slice(3), via: 'TEMPLATE' }; }
+      catch (e) { r = { sent: false, error: 'Outside 24 h and template ' + cfg.ticketTpl + ' not approved yet: ' + String(e.message || e).slice(0, 150), via: 'TEMPLATE' }; } }
+    return r;
+  }
+  if (job.k === 'TKIN') return cta('🎉 *Welcome' + (job.event ? ' to ' + job.event : '') + '!*' + at + '\n\n' + hi + 'you are checked in (' + job.qty + ' × ' + (job.type || 'Entry') + ', code ' + job.ref + ').' + (job.pay && job.pay !== 'LATER' && job.total ? '\n✅ Payment received: ' + bnxWaaRs_(job.total) + ' (' + job.pay + ')' : job.pay === 'LATER' && job.total ? '\n💰 To pay: ' + bnxWaaRs_(job.total) : '') + '\nEnjoy the night — order food & drinks from the menu below.');
+  if (job.k === 'QRREQ') return cta('⏳ *Order received*' + at + '\n\n' + hi + 'your order' + (job.table ? ' for Table ' + job.table : '') + ' is with your steward — it goes to the kitchen as soon as they confirm.\n\n' + list + '\n\n*Total ' + bnxWaaRs_(job.total) + '*');
+  if (job.k === 'QRREJ') return cta('✕ *Order not accepted*' + at + '\n\n' + hi + 'sorry — your order' + (job.table ? ' for Table ' + job.table : '') + ' could not be taken' + (job.reason ? ': ' + job.reason : '') + '.\nPlease call your steward or order again from the menu.');
+  return { sent: false, error: 'unknown kind' };
+}
+
+/* Editor → RUN_WA_GUEST_CHECK: why a guest got no WhatsApp — API set? minute trigger? jobs waiting? last 15 sends with the error. */
+function RUN_WA_GUEST_CHECK() {
+  var cid = 'CL00010', out = [], P = PropertiesService.getScriptProperties();
+  out.push('Cloud API: ' + (bnxWaaProp_(cid, 'META_WA_TOKEN') && bnxWaaProp_(cid, 'META_WA_PHONE_ID') ? 'set' : 'NOT SET — Growth Hub › Settings › WhatsApp'));
+  out.push('Minute trigger bnxWaAutoTick: ' + (ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'bnxWaAutoTick'; }) ? 'on' : 'OFF — run RUN_WA_AUTO_SETUP'));
+  var q = P.getKeys().filter(function (k) { return k.indexOf('WAQ_') === 0; }); out.push('Jobs waiting: ' + q.length);
+  q.slice(0, 10).forEach(function (k) { try { var j = JSON.parse(P.getProperty(k)); out.push('  ' + k + ' tries ' + j.tries + ' ' + (j.lastError || '')); } catch (e) {} });
+  try { var sh = bnxPqDb_(cid, 'TRANSACTION').getSheetByName('WA_AUTO_LOG'); if (sh && sh.getLastRow() > 1) { var n = Math.min(15, sh.getLastRow() - 1);
+    sh.getRange(sh.getLastRow() - n + 1, 1, n, BNX_WAA_LOGH.length).getValues().forEach(function (r) { out.push('  ' + Utilities.formatDate(new Date(r[0]), 'Asia/Kolkata', 'dd-MM HH:mm') + ' ' + r[1] + ' ' + r[2] + ' ' + String(r[3]).replace(/^(\d{2})\d{5}/, '$1xxxxx') + ' ' + r[6] + ' ' + r[7] + ' ' + String(r[8]).slice(0, 120)); }); } else out.push('WA_AUTO_LOG empty'); } catch (e) { out.push('log: ' + e.message); }
+  try { var qr = bnxQrqRows_(cid, 1).rows.slice(-8); out.push('Last QR orders:'); qr.forEach(function (r) { out.push('  ' + r.REQ_ID + ' ' + r.STATUS + ' mobile ' + (r.CUSTOMER_MOBILE ? 'yes' : 'NONE (guest gave no number)')); }); } catch (e) {}
+  Logger.log(out.join('\n')); return out;
+}
+
+
+/* =====================================================================================================
+ *  2026-11-27 CRM "order record": every QR order of a guest now appears in Guest CRM history and counts in Spend —
+ *  CONFIRMED = ORDER (amount, order no, table, items) · REJECTED / waiting shown with ₹0 so the timeline is complete.
+ *  Read from MASTER › QR_ORDER_REQUESTS and added to GET_CRM_TRANSACTIONS (nothing is copied, no duplicates).
+ * ===================================================================================================== */
+function bnxCrmAddQrOrders_(s, p, r) {
+  if (!r || r.success === false || !s || !s.CLIENT_ID) return;
+  var arr = Array.isArray(r.data) ? r.data : (r.data && Array.isArray(r.data.rows) ? r.data.rows : null); if (!arr) return;
+  var sh = bnxPqDb_(String(s.CLIENT_ID).toUpperCase(), 'MASTER').getSheetByName('QR_ORDER_REQUESTS'); if (!sh || sh.getLastRow() < 2) return;
+  var n = sh.getLastRow() - 1, from = Math.max(2, sh.getLastRow() - 3000 + 1), v = sh.getRange(from, 1, sh.getLastRow() - from + 1, BNX_QRQ_HEAD_.length).getValues(), H = {};
+  BNX_QRQ_HEAD_.forEach(function (h, i) { H[h] = i; });
+  v.forEach(function (x) {
+    var mob = String(x[H.CUSTOMER_MOBILE] || '').replace(/\D/g, '').slice(-10); if (!x[H.REQ_ID] || (x[H.CLIENT_ID] && String(x[H.CLIENT_ID]).trim() !== String(s.CLIENT_ID).trim())) return;
+    var st = String(x[H.STATUS] || ''), it = []; try { it = JSON.parse(x[H.ITEMS_JSON] || '[]'); } catch (e) {}
+    var at = x[H.CREATED_AT] instanceof Date ? Utilities.formatDate(x[H.CREATED_AT], 'Asia/Kolkata', 'yyyy-MM-dd HH:mm:ss') : String(x[H.CREATED_AT]);
+    arr.push({ QR_REQ_ID: String(x[H.REQ_ID]), DATE_TIME: at, TYPE: st === 'CONFIRMED' ? 'ORDER' : 'QR ' + st, MOBILE: mob, MOBILE_NO: mob, CUSTOMER_MOBILE: mob, NAME: x[H.CUSTOMER_NAME], CUSTOMER_NAME: x[H.CUSTOMER_NAME],
+      TABLE: x[H.TABLE_ID] || (String(x[H.ORDER_TYPE]) === 'TAKEAWAY' ? 'Takeaway' : ''), ORDER_NO: x[H.ORDER_NO] || x[H.REQ_ID], AMOUNT: st === 'CONFIRMED' ? Number(x[H.TOTAL]) || 0 : 0,
+      SOURCE: 'QR order' + (x[H.STEWARD] ? ' · ' + x[H.STEWARD] : ''), IDENTIFIED_BY: 'QR order', ITEMS: it.map(function (i) { return i.qty + ' x ' + i.name; }).join(', '), NOTES: x[H.NOTES] || x[H.REASON] || '' });
+  });
+}
+
+
+/* =====================================================================================================
+ *  2026-11-27 SPEED ("all take time"): every request checked the login against the user sheets (1–3 s at rush time,
+ *  twice for some actions). A good login is now remembered for 90 s per token + client in the script cache (in memory for
+ *  the rest of the same request). Logout still ends it within 90 s; a bad / expired token is never cached.
+ * ===================================================================================================== */
+(function () {
+  if (typeof bnxVerifySession !== 'function' || bnxVerifySession.__bnxFast) return;
+  var base = bnxVerifySession, mem = {};
+  bnxVerifySession = function (token, clientId) {
+    var t = String(token || ''), c = String(clientId || '').trim().toUpperCase(); if (t.length < 16) return base(token, clientId);
+    var k = 'sessf_' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, t + '|' + c)).slice(0, 22);
+    if (mem[k]) return mem[k];
+    var C = CacheService.getScriptCache();
+    try { var hit = C.get(k); if (hit) { var o = JSON.parse(hit); o.timestamp = Date.now(); mem[k] = o; return o; } } catch (e) {}
+    var r = base(token, clientId);
+    if (r && !r.__transient && r.CLIENT_ID) { try { C.put(k, JSON.stringify(r), 90); } catch (e) {} mem[k] = r; }
+    return r;
+  };
+  bnxVerifySession.__bnxFast = true;
+})();
+
+function bnxWaFlushClient_(cid) {
+  var P = PropertiesService.getScriptProperties(), C = CacheService.getScriptCache(), t0 = Date.now(), sent = 0;
+  if (C.get('waflush_' + cid)) return { success: true, busy: true }; C.put('waflush_' + cid, '1', 60);
+  try {
+    var keys = P.getKeys().filter(function (k) { return k.indexOf('WAQ_' + cid + '_') === 0; }).slice(0, 4);
+    keys.forEach(function (k) {
+      if (Date.now() - t0 > 25000) return; if (C.get('waclaim_' + k)) return; C.put('waclaim_' + k, '1', 120);
+      var raw = P.getProperty(k); if (raw == null) return; var job; try { job = JSON.parse(raw); } catch (e) { P.deleteProperty(k); return; }
+      var r; try { r = bnxWaaSend_(job); } catch (e) { r = { sent: false, error: String(e.message || e) }; }
+      if (r.sent || ++job.tries >= 3 || /not configured|not in this project|Template name missing/i.test(r.error || '')) {
+        P.deleteProperty(k); try { C.put('wasent_' + k, '1', 21600); } catch (e) {}
+        bnxWaaLog_(job.cid, { AT: new Date(), KIND: job.k, REF: job.ref, MOBILE: job.mob, NAME: job.name, AMOUNT: job.total, VIA: r.via || '', STATUS: r.sent ? 'SENT' : 'FAILED', ERROR: r.error || '', MSG_ID: r.id || '' });
+        if (r.sent) sent++;
+      } else { job.lastError = r.error || ''; P.setProperty(k, JSON.stringify(job)); }
+      C.remove('waclaim_' + k);
+    });
+  } finally { C.remove('waflush_' + cid); }
+  return { success: true, sent: sent };
+}
+
+
+/* =====================================================================================================
+ *  2026-11-28 WHATSAPP CRM INBOX (Dashboard/crm/whatsapp-inbox.html) — one screen for ALL WhatsApp of the client, for all staff:
+ *   · every guest chat: messages IN (webhook → WA_WEBHOOK_LOG) and OUT (auto invoices / orders / tickets → WA_AUTO_LOG,
+ *     staff replies → WA_INBOX_LOG), delivery ticks (sent / delivered / read / failed + Meta's reason)
+ *   · unread count, "24-h window open / closed", assigned staff, tags, notes
+ *   · reply as text (inside 24 h) or with an approved template (outside 24 h), from the business number
+ *  Roles: every logged-in staff can read + reply; delete / settings = none (nothing is ever deleted).
+ * ===================================================================================================== */
+var BNX_WAI_H = ['AT', 'MOBILE', 'DIR', 'TEXT', 'BY', 'MSG_ID', 'STATUS', 'ERROR', 'KIND'];
+// v50: persistent conversation state, split into safe property values.
+function bnxWaiState_(cid) {
+  var ps=PropertiesService.getScriptProperties(), all=ps.getProperties(), prefix='WAI_CONTACT_'+cid+'_', st={};
+  var legacy=all['WAI_STATE_'+cid]; if(legacy) { try { st=JSON.parse(legacy)||{}; } catch(e) { console.error('Invalid legacy WAI state for '+cid); } }
+  Object.keys(all).forEach(function(k){ if(k.indexOf(prefix)===0) { try { st[k.slice(prefix.length)]=JSON.parse(all[k]); } catch(e){ console.error('Invalid WAI contact state'); } } }); return st;
+}
+function bnxWaiSaveState_(cid, st, mob) {
+  if(!mob || !st[mob]) throw new Error('Missing contact state');
+  PropertiesService.getScriptProperties().setProperty('WAI_CONTACT_'+cid+'_'+mob, JSON.stringify(st[mob]));
+}
+function bnxWaiM_(v) { return String(v || '').replace(/\D/g, '').slice(-10); }
+function bnxWaiTs_(v) {
+  if(v instanceof Date) return isFinite(v.getTime())?v.getTime():0;
+  var x=String(v==null?'':v).trim(); if(!x)return 0;
+  if(/^\d{10,13}$/.test(x)){var n=Number(x);return x.length===10?n*1000:n;}
+  if(/^\d{4}-\d{2}-\d{2} \d/.test(x))x=x.replace(' ','T');
+  if(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(x))x+='+05:30';
+  var t=Date.parse(x);return isFinite(t)&&t>0?t:0;
+}
+// Find older messages by phone column instead of scanning every message body.
+function bnxWaiRows506_(sh,col,width,mob,limit,recentOnly){
+  var last=sh.getLastRow();if(last<2)return [];
+  if(!mob||recentOnly){var n=Math.min(limit,last-1);return sh.getRange(last-n+1,1,n,width).getValues();}
+  var hits=sh.getRange(2,col,last-1,1).createTextFinder(mob.split('').join('[^0-9]*')+'[^0-9]*$').useRegularExpression(true).findAll();
+  var ids=hits.map(function(c){return c.getRow();}).sort(function(a,b){return a-b;});
+  var out=[],i=0;while(i<ids.length){var start=ids[i],end=start;i++;while(i<ids.length&&ids[i]-end<=10&&ids[i]-start<500){end=ids[i++];}var rows=sh.getRange(start,1,end-start+1,width).getValues();rows.forEach(function(r){if(bnxWaiM_(r[col-1])===mob)out.push(r);});}return out;
+}
+function bnxWaiLoad_(cid, mobFilter, recentOnly) {
+  var tx = bnxPqDb_(cid, 'TRANSACTION'), msgs = [], st = {};
+  try { var wl = tx.getSheetByName('WA_WEBHOOK_LOG'); if (wl && wl.getLastRow() > 1) { var v = bnxWaiRows506_(wl,3,6,mobFilter,1200,recentOnly); if(mobFilter&&!recentOnly){var n=Math.min(2500,wl.getLastRow()-1);v=v.concat(wl.getRange(wl.getLastRow()-n+1,1,n,6).getValues().filter(function(r){return /^status:/.test(String(r[3]||""));}));}
+    v.forEach(function (r) { var ty = String(r[3] || '');
+      if (/^status:/.test(ty)) { try { var js = JSON.parse(r[5]); var er = js.errors && js.errors[0]; st[js.id] = { s: ty.slice(7), e: er ? (er.code + ' ' + (er.title || er.message || '')) : '' }; } catch (e) {} return; }
+      if (!ty) return; var m = bnxWaiM_(r[2]); if (!m || (mobFilter && m !== mobFilter)) return;
+      var name = ''; try { var j = JSON.parse(r[5] || '{}'); name = j.profileName || (j.profile && j.profile.name) || ''; } catch (e) {}
+      msgs.push({ t: bnxWaiTs_(r[0]), m: m, d: 'IN', x: String(r[4] || (ty === 'text' ? '' : '[' + ty + ']')).slice(0, 2000), k: ty, n: name }); }); } } catch (e) {}
+  try { var al = tx.getSheetByName('WA_AUTO_LOG'); if (al && al.getLastRow() > 1) { var v2 = bnxWaiRows506_(al,4,BNX_WAA_LOGH.length,mobFilter,1000,recentOnly);
+    v2.forEach(function (r) { var m = bnxWaiM_(r[3]); if (!m || (mobFilter && m !== mobFilter)) return;
+      var kind = String(r[1] || ''), lbl = { BILL: '🧾 Invoice', ORDER: '✅ Order confirmed', TICKET: '🎟 Ticket', TKIN: '🎉 Welcome at the door', QRREQ: '⏳ Order received', QRREJ: '✕ Order not accepted' }[kind] || kind;
+      msgs.push({ t: bnxWaiTs_(r[0]), m: m, d: 'OUT', x: lbl + (r[2] ? ' · ' + r[2] : '') + (Number(r[5]) ? ' · ₹' + Number(r[5]).toLocaleString('en-IN') : ''), k: 'AUTO', by: 'Auto', id: String(r[9] || ''), s: String(r[7] || ''), e: String(r[8] || ''), n: String(r[4] || '') }); }); } } catch (e) {}
+  try { var il = tx.getSheetByName('WA_INBOX_LOG'); if (il && il.getLastRow() > 1) { var v3 = bnxWaiRows506_(il,2,BNX_WAI_H.length,mobFilter,1000,recentOnly);
+    v3.forEach(function (r) { var m = bnxWaiM_(r[1]); if (!m || (mobFilter && m !== mobFilter)) return; msgs.push({ t: bnxWaiTs_(r[0]), m: m, d: String(r[2] || 'OUT'), x: String(r[3] || ''), by: String(r[4] || ''), id: String(r[5] || ''), s: String(r[6] || ''), e: String(r[7] || ''), k: String(r[8] || 'TEXT') }); }); } } catch (e) {}
+  msgs.forEach(function (o) { if (o.id && st[o.id]) { o.s = st[o.id].s.toUpperCase(); if (st[o.id].e) o.e = st[o.id].e; } });
+  msgs.sort(function (a, b) { return a.t - b.t; });
+  return msgs;
+}
+function bnxWaInbox_(s,p) {
+  if(!s || !s.CLIENT_ID) return {success:false,error:'Login required'};
+  var role=String(s.ROLE||'').trim().toUpperCase().replace(/[\s-]+/g,'_');
+  if(['OWNER','ADMIN','SUPER_ADMIN','MANAGER'].indexOf(role)<0) {
+    // Explicit tenant-local permission required; missing or malformed configuration denies access.
+    var allowed=false;
+    try {
+      var ra=bnxRoleAccessGet_(s,{}), map=ra && ra.success && ra.data && ra.data.map;
+      if(map) Object.keys(map).forEach(function(k){
+        if(String(k).trim().toUpperCase().replace(/[\s-]+/g,'_')===role && Array.isArray(map[k]) && map[k].indexOf('whatsapp')>=0) allowed=true;
+      });
+    } catch(e) { allowed=false; }
+    if(!allowed) return {success:false,error:'WhatsApp CRM access denied: ask Admin to save WhatsApp Automation permission for your role'};
+  }
+  p=p||{}; var op=String(p.op||'LIST').toUpperCase();
+  if(op==='SEND' || op==='TEMPLATE' || op==='MEDIA') return bnxWaiV502Send_(s,p);
+  if(op!=='META' && !(op==='THREAD' && p.markRead!==false)) return bnxWaInboxV50Core_(s,p);
+  var lock=LockService.getScriptLock(); if(!lock.tryLock(5000)) return {success:false,error:'CRM busy; refresh shortly'};
+  try { return bnxWaInboxV50Core_(s,p); } finally { lock.releaseLock(); }
+}
+// Contact-name lookup: tenant-local, read-only, cached for 60 seconds.
+function bnxWaiNames504_(cid) {
+  var C=CacheService.getScriptCache(), key='wai_names505_'+cid, out={};
+  try { var hit=C.get(key); if(hit) return JSON.parse(hit); } catch(e) {}
+  function scan(sh) {
+    if(!sh || sh.getLastRow()<2) return;
+    var v=sh.getDataRange().getDisplayValues(), h=v.shift().map(function(x){return x.trim().toUpperCase();});
+    var ci=h.indexOf('CLIENT_ID'), ns=['GUEST_NAME','NAME','CUSTOMER_NAME','FULL_NAME','PROFILE_NAME','WHATSAPP_NAME'].map(function(k){return h.indexOf(k);}).filter(function(i){return i>=0;}), ps=['MOBILE','MOBILE_NO','PHONE','CUSTOMER_MOBILE','WHATSAPP','WHATSAPP_NO','MOBILE_NUMBER','PHONE_NUMBER','WA_ID','CONTACT_NUMBER'].map(function(k){return h.indexOf(k);}).filter(function(i){return i>=0;});
+    v.forEach(function(r){if(ci>=0 && r[ci] && r[ci].trim().toUpperCase()!==cid)return;
+      var n=''; ns.some(function(i){n=bnxWaiValidName504_(r[i]);return !!n;}); if(!n)return;
+      ps.forEach(function(i){var m=bnxWaiM_(r[i]);if(/^[6-9]\d{9}$/.test(m)&&!out[m])out[m]=n;});});
+  }
+  ['CRM','MASTER','TRANSACTION'].forEach(function(k){try {var db=bnxPqDb_(cid,k);if(db)scan(db.getSheetByName('GUEST_CRM'));}catch(e){console.warn('Guest name lookup '+k+': '+e.message);}});
+  try {var db=bnxPqDb_(cid,'MASTER');if(db)scan(db.getSheetByName('CUSTOMER_MASTER'));}catch(e){console.warn('Customer name lookup: '+e.message);}
+  try {var packed=JSON.stringify(out);if(Utilities.newBlob(packed).getBytes().length<95000)C.put(key,packed,300);}catch(e){}
+  return out;
+}
+function bnxWaiValidName504_(v){var n=String(v||'').trim();return n && !/^(guest|customer|unknown|walk[ -]?in|n\/?a|[-—]+)$/i.test(n) && !/^[+\d\s().-]+$/.test(n)?n.slice(0,120):'';}
+
+function bnxWaInboxV50Core_(s, p) {
+  if (!s || !s.CLIENT_ID) return { success: false, error: 'Login required' };
+  var cid = String(s.CLIENT_ID).toUpperCase(), op = String(p.op || 'LIST').toUpperCase(), who = String(s.FULL_NAME || s.USERNAME || s.USER_ID || 'Staff');
+  var C = CacheService.getScriptCache();
+  if (op === 'TEMPLATES') { return {success:true,data:bnxWaiTemplates508_(cid)}; }
+  if (op === 'LIST') {
+    var ck = 'wai_list_' + cid, hit = !p.force && C.get(ck);
+    var msgs = hit ? null : bnxWaiLoad_(cid, ''), st = bnxWaiState_(cid), th = {};
+    if (hit) { try { th = JSON.parse(hit); } catch (e) { th = {}; } }
+    else {
+      msgs.forEach(function (o) { var t = th[o.m] = th[o.m] || { m: o.m, n: '', last: '', at: 0, dir: '', lastIn: 0, inCount: 0, outCount: 0, fail: 0 };
+        if (o.n && o.d === 'IN') t.n = o.n; else if (o.n && !t.n) t.n = o.n;
+        t.last = o.x; t.at = o.t; t.dir = o.d; if (o.d === 'IN') { t.lastIn = o.t; t.inCount++; } else { t.outCount++; if (/FAIL/i.test(o.s)) t.fail++; } });
+      try { var packed=JSON.stringify(th); if (Utilities.newBlob(packed).getBytes().length < 95000) C.put(ck, packed, 30); } catch (e) { console.error('WAI cache write failed'); }
+    }
+    var names504=bnxWaiNames504_(cid);
+    var out = Object.keys(th).map(function (m) { var t = th[m], x = st[m] || {};
+      return { mobile: m, name: bnxWaiValidName504_(x.name) || names504[m] || bnxWaiValidName504_(t.n) || '', last: String(t.last).slice(0, 120), at: t.at, dir: t.dir, unread: t.lastIn > (x.read || 0) ? 1 : 0, window: t.lastIn && Date.now() - t.lastIn < 24 * 3600e3, lastIn: t.lastIn,
+        assigned: x.as || '', tags: x.tags || [], note: x.note || '', inCount: t.inCount, outCount: t.outCount, fail: t.fail }; })
+      .sort(function (a, b) { return b.at - a.at; });
+    return { success: true, data: { threads: out.slice(0, 500), me: who, at: Date.now() } };
+  }
+  var mob = bnxWaiM_(p.mobile); if (!/^[6-9]\d{9}$/.test(mob)) return { success: false, error: 'Mobile number missing' };
+  if (op === 'THREAD') {
+    var ms = bnxWaiLoad_(cid, mob, p.recentOnly===true), st2 = bnxWaiState_(cid), x2 = st2[mob] || {}, lastIn = 0; ms.forEach(function (o) { if (o.d === 'IN') lastIn = o.t; });
+    if (p.markRead !== false && lastIn > (x2.read || 0)) { x2.read = Date.now(); x2.t = Date.now(); st2[mob] = x2; bnxWaiSaveState_(cid, st2, mob); C.remove('wai_list_' + cid); }
+    return { success: true, data: { mobile: mob, name: bnxWaiValidName504_(x2.name) || bnxWaiNames504_(cid)[mob] || bnxWaiValidName504_((ms.slice().reverse().find(function(o){return o.d==='IN' && o.n;})||{}).n) || '', msgs: ms.slice(p.recentOnly===true?-50:-2000), historyLimited: p.recentOnly===true||ms.length>2000, window: lastIn && Date.now() - lastIn < 24 * 3600e3, lastIn: lastIn, state: x2,
+      templates: [] } };
+  }
+  var logIt = function (dir, text, r, kind) { try { var tx = bnxPqDb_(cid, 'TRANSACTION'), sh = tx.getSheetByName('WA_INBOX_LOG') || tx.insertSheet('WA_INBOX_LOG'); if (sh.getLastRow() < 1) sh.appendRow(BNX_WAI_H);
+      sh.appendRow([new Date(), mob, dir, String(text).slice(0, 4000), who, r && r.id || '', r ? (r.sent ? 'SENT' : 'FAILED') : '', r && r.error || '', kind || 'TEXT']); } catch (e) {} C.remove('wai_list_' + cid); };
+  if (op === 'MEDIA') {
+    var mr=bnxWaiMedia503_(cid,mob,p); logIt('OUT','['+String(p.mime||'media')+'] '+String(p.filename||''),mr,'MEDIA'); return mr.sent?{success:true,id:mr.id}:{success:false,error:mr.error};
+  }
+  if (op === 'SEND') {
+    var text = String(p.text || '').trim(); if (!text) return { success: false, error: 'Type a message' }; if (text.length > 4000) text = text.slice(0, 4000);
+    if (typeof bnxGgWaSend_ !== 'function') return { success: false, error: 'WhatsApp is not set up (Growth Hub › Settings)' };
+    var r = bnxGgWaSend_(cid, mob, { type: 'text', text: { body: text } }) || {}; logIt('OUT', text, r, 'TEXT');
+    if (!r.sent && bnxWaaWindowClosed_(r)) return { success: false, window: false, error: 'Guest has not written in the last 24 h — WhatsApp allows only an approved template now. Pick one below.' };
+    return r.sent ? { success: true, id: r.id } : { success: false, error: r.error || 'Not sent' };
+  }
+  if (op === 'TEMPLATE') {
+    var tn = String(p.template || '').trim(); if (!/^[a-z0-9_]{1,100}$/.test(tn)) return { success: false, error: 'Pick a template' };
+    var prm = (Array.isArray(p.params) ? p.params : []).map(function (v) { return String(v || '-').slice(0, 200); });
+    try { var id = bnxGgSendTemplate_(cid, mob, tn, String(p.lang || 'en'), prm); var rr = { sent: true, id: String(id).replace(/^wa:/, '') }; logIt('OUT', '[template ' + tn + '] ' + prm.join(' · '), rr, 'TEMPLATE'); return { success: true, id: rr.id }; }
+    catch (e) { logIt('OUT', '[template ' + tn + ']', { sent: false, error: String(e.message || e) }, 'TEMPLATE'); return { success: false, error: String(e.message || e) }; }
+  }
+  if (op === 'META') {   /* assign / tags / note / name / mark unread */
+    var st3 = bnxWaiState_(cid), x3 = st3[mob] || {};
+    if (p.assign !== undefined) x3.as = String(p.assign || '').slice(0, 40);
+    if (p.tags !== undefined) x3.tags = (Array.isArray(p.tags) ? p.tags : String(p.tags).split(',')).map(function (t) { return String(t).trim().slice(0, 20); }).filter(Boolean).slice(0, 6);
+    if (p.note !== undefined) x3.note = String(p.note || '').slice(0, 300);
+    if (p.name !== undefined) x3.name = String(p.name || '').slice(0, 60);
+    if (p.unread) x3.read = 0;
+    x3.t = Date.now(); st3[mob] = x3; bnxWaiSaveState_(cid, st3, mob); C.remove('wai_list_' + cid);
+    if (p.note) logIt('NOTE', p.note, null, 'NOTE');
+    return { success: true, data: x3 };
+  }
+  return { success: false, error: 'Unknown op' };
+}
+
+// v50.2: durable send reservation. Never automatically retry an uncertain send.
+function bnxWaiV502Send_(s,p) {
+  var cid=String(s.CLIENT_ID).toUpperCase(), rid=String(p.requestId||'');
+  if(!/^wai-[A-Za-z0-9_-]{12,100}$/.test(rid)) return {success:false,error:'Update WhatsApp app: request ID required'};
+  var payload=JSON.stringify([String(p.op).toUpperCase(),String(p.mobile||''),String(p.text||''),String(p.template||''),String(p.lang||''),p.params||[],String(p.mime||''),String(p.filename||''),String(p.base64||'')]);
+  var hash=Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,payload));
+  var lock=LockService.getScriptLock(), sh,row;
+  if(!lock.tryLock(5000)) return {success:false,error:'CRM busy; retry same request'};
+  try {
+    var db=bnxPqDb_(cid,'TRANSACTION'); sh=db.getSheetByName('WA_SEND_REQUESTS')||db.insertSheet('WA_SEND_REQUESTS');
+    if(!sh.getLastRow()) sh.appendRow(['REQUEST_ID','PAYLOAD_HASH','STATE','CREATED_AT','RESULT_JSON','UPDATED_AT']);
+    var n=sh.getLastRow(), found=n>1?sh.getRange(2,1,n-1,1).createTextFinder(rid).matchEntireCell(true).findNext():null;
+    if(found){ var old=sh.getRange(found.getRow(),1,1,6).getValues()[0];
+      if(old[1]!==hash) return {success:false,error:'Request ID payload mismatch'};
+      if(old[2]==='SENT') return JSON.parse(old[4]);
+      return {success:false,uncertain:true,error:'Previous attempt recorded. Check Meta delivery before any new send.'};
+    }
+    sh.appendRow([rid,hash,'RESERVED',new Date(),' ',new Date()]); row=sh.getLastRow(); SpreadsheetApp.flush();
+  } finally {lock.releaseLock();}
+  var result;
+  try {result=bnxWaInboxV50Core_(s,p);} catch(e){result={success:false,uncertain:true,error:'Send outcome unknown; check Meta delivery'};}
+  try {sh.getRange(row,3).setValue(result.success?'SENT':'REVIEW'); sh.getRange(row,5,1,2).setValues([[JSON.stringify(result),new Date()]]); SpreadsheetApp.flush();} catch(e){console.error('WA request result persistence failed');}
+  if(!result.success) result.uncertain=true;
+  return result;
+}
+
+// Phase 3B: authenticated outbound attachments; no public media URLs.
+function bnxWaiMedia503_(cid,mob,p) {
+  var types={'image/jpeg':'image','image/png':'image','application/pdf':'document','video/mp4':'video','audio/mpeg':'audio','audio/ogg':'audio','audio/mp4':'audio'};
+  var mime=String(p.mime||''), kind=types[mime], raw=String(p.base64||'');
+  if(!kind || !raw || raw.length>6990510 || !/^[A-Za-z0-9+/]+={0,2}$/.test(raw)) return {sent:false,error:'Unsupported attachment or file exceeds 5 MiB'};
+  var history=bnxWaiLoad_(cid,mob), last=0; history.forEach(function(o){if(o.d==='IN')last=Math.max(last,o.t);});
+  if(!last || Date.now()-last>=86400000) return {sent:false,error:'Customer service window closed; use approved template'};
+  var token=bnxWaaProp_(cid,'META_WA_TOKEN'), pid=String(bnxWaaProp_(cid,'META_WA_PHONE_ID')||''), ver=String(bnxWaaProp_(cid,'META_WA_VERSION')||'v20.0');
+  if(!token || !/^\d{8,25}$/.test(pid) || !/^v\d+\.\d+$/.test(ver)) return {sent:false,error:'Meta configuration invalid'};
+  var bytes=Utilities.base64Decode(raw); if(bytes.length>5242880) return {sent:false,error:'File too large'};
+  var name=String(p.filename||'attachment').replace(/[^a-zA-Z0-9._-]/g,'_').slice(0,100), blob=Utilities.newBlob(bytes,mime,name), base='https://graph.facebook.com/'+ver+'/'+pid, headers={Authorization:'Bearer '+token};
+  var up=JSON.parse(UrlFetchApp.fetch(base+'/media',{method:'post',headers:headers,muteHttpExceptions:true,payload:{messaging_product:'whatsapp',type:mime,file:blob}}).getContentText());
+  if(!up.id)return {sent:false,error:'Meta media upload rejected'};
+  var msg={messaging_product:'whatsapp',to:'91'+mob,type:kind}; msg[kind]={id:up.id}; if(kind==='document')msg[kind].filename=name;
+  var res=JSON.parse(UrlFetchApp.fetch(base+'/messages',{method:'post',headers:headers,contentType:'application/json',muteHttpExceptions:true,payload:JSON.stringify(msg)}).getContentText());
+  return res.messages&&res.messages.length?{sent:true,id:res.messages[0].id}:{sent:false,error:'Meta attachment send rejected; review delivery'};
+}
+
+/* v50 Guest CRM live totals: read-only, tenant-scoped, no financial writes. */
+function bnxGuestMobile50_(o){return String(o.MOBILE||o.MOBILE_NO||o.CUSTOMER_MOBILE||o.PHONE||'').replace(/\D/g,'').slice(-10);}
+function bnxGuestTotalsHistory50_(s,p){
+ try {
+ var cid=String(s.CLIENT_ID||''); if(!cid)return {success:false,error:'Client session required'};
+ var r=bnxCrmRows_(s,{max:20000},'GUEST_TRANSACTIONS',['TRANSACTION','CRM','MASTER'],['DATE_TIME','CREATED_AT']);
+ if(!r.success)return r;
+ var limited=r.total>r.data.length;
+ var qr=bnxPqDb_(cid,'MASTER').getSheetByName('QR_ORDER_REQUESTS');if(qr&&qr.getLastRow()>3001)limited=true;
+ bnxCrmAddQrOrders_(s,{},r);
+ var seen=Object.create(null), bills=Object.create(null);
+ function ref(t){return String(t.ORDER_NO||t.ORDER_NUMBER||t.BILL_NO||t.BILL_NUMBER||t.QR_REQ_ID||'').trim().toUpperCase();}
+ r.data.forEach(function(t){if(String(t.TYPE).toUpperCase()==='BILL'&&bnxGuestMobile50_(t)&&ref(t))bills[bnxGuestMobile50_(t)+'|'+ref(t)]=true;});
+ var rows=r.data.filter(function(t){var ty=String(t.TYPE||'').toUpperCase(),m=bnxGuestMobile50_(t),f=ref(t);if(!/^(ORDER|BILL)$/.test(ty)||!m||!f)return true;var k=m+'|'+f;if(ty==='ORDER'&&bills[k])return false;k=ty+'|'+k;if(seen[k])return false;seen[k]=true;return true;});
+ var want=String(p.mobile||p.mobileNo||'').replace(/\D/g,'').slice(-10),from=String(p.from||p.FROM_DATE||''),to=String(p.to||p.TO_DATE||''),q=String(p.q||p.search||'').toLowerCase();
+ rows=rows.filter(function(t){var d=String(t.DATE_TIME||t.CREATED_AT||'').slice(0,10);return (!want||bnxGuestMobile50_(t)===want)&&(!from||d>=from)&&(!to||d<=to)&&(!q||JSON.stringify(t).toLowerCase().indexOf(q)>=0);});
+ rows.sort(function(a,b){return String(b.DATE_TIME||'').localeCompare(String(a.DATE_TIME||''));});
+ var lim=Math.max(1,Math.min(Number(p.max||p.limit)||5000,20000));return {success:true,data:rows.slice(0,lim),total:rows.length,historyLimited:limited||rows.length>lim,sheet:'GUEST_TRANSACTIONS + QR_ORDER_REQUESTS'};
+ }catch(e){return {success:false,error:'Guest history: '+e.message};}
+}
+
+function bnxWaiTemplates508_(cid) { return (function () { try { if (typeof bnxGgTemplatesAll_ === 'function') { var tl = bnxGgTemplatesAll_(cid); if (tl.success) return tl.data.filter(function (t) { return /APPROVED/i.test(t.status); }).map(function (t) { return { name: t.name, lang: t.language || 'en', body: String(t.body || '').slice(0, 300), params: (String(t.body || '').match(/\{\{\d+\}\}/g) || []).length }; }); } } catch (e) {} return []; })(); }
+
+function bnxHrEmployeeList10_(s,p){
+ if(String(s.CLIENT_ID)!=='CL00010'||! /^(ADMIN|SUPER_ADMIN|OWNER|HR|HR_MANAGER)$/.test(String(s.ROLE||'').toUpperCase().replace(/[ -]+/g,'_'))) return {success:false,error:'HR access denied'};
+ var m=bnxCrmSpreadsheet_('CL00010','MASTER',false), sh=m.getSheetByName('HR_EMPLOYEE_IMPORT_OCT26');
+ if(!sh) return {success:false,error:'Run CL00010 HR import first'};
+ var rows=sh.getDataRange().getValues(), h=rows.shift(), ix=function(k){return h.indexOf(k);};
+ if(['EMPLOYEE_ID','CLIENT_ID','EMPLOYEE_NAME','DEPARTMENT','FIXED_GROSS_SALARY','REVIEW_STATUS'].some(function(k){return ix(k)<0;}))throw Error('HR import schema mismatch');
+ return {success:true,data:rows.filter(function(x){return x[ix('CLIENT_ID')]==='CL00010'&&x[ix('EMPLOYEE_ID')];}).map(function(x){return {id:String(x[ix('EMPLOYEE_ID')]),name:String(x[ix('EMPLOYEE_NAME')]),dept:String(x[ix('DEPARTMENT')]),gross:x[ix('FIXED_GROSS_SALARY')]===''?null:Number(x[ix('FIXED_GROSS_SALARY')]),review:String(x[ix('REVIEW_STATUS')])};})};
+}
+
+// Read-only deployment diagnostic; no database writes.
+function RUN_AR_RouteCheck_20261128() {
+  RUN_FINAL_RouterCheck();
+  Logger.log(JSON.stringify({adminList:typeof bnxMenuArAdminList_,save:typeof bnxMenuArSave_,importSheet:typeof bnxMenuArSheetImport_,photoUpload:typeof bnxMenuArPhotoUpload_,core:typeof bnxCoreDoPost_,session:typeof bnxVerifySession}));
+}
+
+function bnx522Tables_(cid) {
+ cid=String(cid||'').trim().toUpperCase(); if(!/^CL[0-9]{5}$/.test(cid)) return {success:false,error:'Invalid client'};
+ try { var sh=bnxPqDb_(cid,'MASTER').getSheetByName('TABLE_MASTER'); var rows=sh.getDataRange().getDisplayValues(), h=rows.shift().map(function(x){return x.trim().toUpperCase();});
+ var i=h.indexOf('TABLE_ID'), n=h.indexOf('TABLE_NUMBER'), a=h.indexOf('IS_ACTIVE'), k=h.indexOf('CLIENT_ID'), s=h.indexOf('SECTION'); if(Math.min(i,n,a,k)<0) throw Error('schema');
+ var data=rows.filter(function(x){return x[k].trim().toUpperCase()===cid && /^(TRUE|YES|1|ACTIVE)$/i.test(x[a].trim()) && /^[A-Za-z0-9_-]{1,12}$/.test(x[i].trim());}).map(function(x){return {id:x[i].trim(),name:x[n].trim()||x[i].trim(),section:s<0?'':x[s].trim()};});
+ var seen={}; data.forEach(function(x){var k=x.id.toUpperCase();if(seen[k])throw Error('duplicate table');seen[k]=1;}); return {success:true,data:data};
+ }catch(e){return {success:false,error:'Table master unavailable or invalid'};}
 }
