@@ -13,7 +13,7 @@
        doGet : BNX_WHOAMI · PUBLIC_MENU · GUEST_CHECKIN here, everything else to the older doGet.
    Replaces the old zz_store-router.gs AND Store voucher fast.gs (both merged below — delete those two files).
    Check after deploy: open  <exec URL>?action=BNX_WHOAMI  → must show build GS-2026.11.19-v22 and coreRouter:true.  */
-var BNX_FINAL_BUILD = 'GS-2026.11.29-v522-table-master';
+var BNX_FINAL_BUILD = 'GS-2026.11.29-v523-wa-commands';
 
 function bnxGetGrnRegisterFast_(session) {
   var cid = session.CLIENT_ID, items = {}, sup = {}, hdr = {};
@@ -787,7 +787,7 @@ function bnxVoucherFastSelfTest() {
       });});
       var wr = bnxWaInbound_(JSON.stringify(payload));
       Object.keys(groups).forEach(function(cid){try{bnxWaSheetLog_(cid,{object:payload.object,entry:groups[cid]});}catch(err){Logger.log('WA sheet log failed: '+err.message);}});
-      try { bnxWaMenuFallback_(payload); } catch (err) { Logger.log("WA menu fallback failed: " + err.message); }
+      /* V523: primary inbound handler owns command replies. */
       return wr;
     }
     if (!payload) return prevPost ? prevPost(e) : core(e);                       /* form posts / non-JSON (public forms) */
