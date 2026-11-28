@@ -12,7 +12,7 @@
  * Cloudflare never serves _worker.js to visitors, so the token below stays private.
  */
 const BNX_GAS_EXEC = 'https://script.google.com/macros/s/AKfycbwHdqrP4IvuVD2ZkupNybrEkiXu3kmuI6-tQoiHgYxoqr1KgUupeFsi3PIoFEbuv6XA/exec';
-const BNX_WA_VERIFY = 'bnxdc00f668d87542ce';   /* = Apps Script property WA_VERIFY_TOKEN */
+const BNX_WA_VERIFY = '';    /* = Apps Script property WA_VERIFY_TOKEN */
 const BNX_CLIENT = 'CL00010';
 
 export default {
@@ -30,7 +30,7 @@ export default {
     if (request.method === 'GET') {
       const mode = url.searchParams.get('hub.mode'), token = url.searchParams.get('hub.verify_token'), challenge = url.searchParams.get('hub.challenge');
       if (mode === 'subscribe' && challenge) {
-        if (token !== verify) return new Response('Verify token mismatch', { status: 403 });
+        if (!verify || token !== verify) return new Response('Verify token mismatch', { status: 403 });
         ctx.waitUntil(fetch(target.toString(), { redirect: 'follow' }).catch(() => {}));
         return new Response(challenge, { status: 200, headers: { 'Content-Type': 'text/plain' } });
       }
@@ -38,8 +38,20 @@ export default {
     }
     if (request.method === 'POST') {
       const body = await request.text();
-      ctx.waitUntil(fetch(target.toString(), { method: 'POST', body, headers: { 'Content-Type': 'application/json' }, redirect: 'follow' }).catch(() => {}));
-      return new Response('EVENT_RECEIVED', { status: 200 });
+      // Acknowledge only a confirmed Apps Script response. Never log guest payloads.
+      try {
+        const response = await fetch(target.toString(), { method: 'POST', body, headers: { 'Content-Type': 'application/json' }, redirect: 'follow' });
+        const result = await response.json();
+        if (!response.ok || result.ok !== true) {
+          console.error('WA relay rejected', response.status);
+          return new Response('Upstream rejected', {status: 502});
+        }
+        console.log('WA relay accepted', JSON.stringify({handled: result.handled}));
+        return new Response('EVENT_RECEIVED', {status: 200});
+      } catch (err) {
+        console.error('WA relay forwarding failed', err.name);
+        return new Response('Upstream unavailable', {status: 502});
+      }
     }
     return new Response('Method not allowed', { status: 405 });
   }
