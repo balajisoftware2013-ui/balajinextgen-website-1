@@ -72,7 +72,7 @@
  *   waThanksDelayMin, upiId, upiName. Optional Script property META_WA_THANKS_TEMPLATE (24-h window closed): body {{1}} = first
  *   name, one URL button whose dynamic suffix {{1}} = token (button URL in Meta = <site>/restaurant-landing.html?wt={{1}}).
  */
-var BNX_GG_BUILD = '2026-11-29-wa-control-v524';   /* routed by Code.gs (any file order) · relay www.balajinextgen.in/wa-webhook */
+var BNX_GG_BUILD = '2026-11-29-wa-menu-v542';   /* routed by Code.gs (any file order) · relay www.balajinextgen.in/wa-webhook */
 
 /* ─────────────────────────── tab layouts ─────────────────────────── */
 var GG_FB_TAB = 'GUEST_FEEDBACK';
@@ -354,10 +354,13 @@ function bnxWaHandle_(body, log) {
           // V535: reconstruct legacy routing internally, only after verified phone mapping.
           if(!/#CI-/i.test(text)){
             var natural535=String(text).trim();
-            var table535=/^Hello! Please send me the menu\.\s*Table: ([A-Za-z0-9]{1,12})$/i.exec(natural535);
-            if(table535) text='Hello! Please send me the menu\n#CI-'+mapped523+'-T'+table535[1];
-            else if(/^Hello! Please send me the menu\.$/i.test(natural535)) text='Hello! Please send me the menu\n#CI-'+mapped523+'-M';
-            else if(/^Hello! Please check me in\.$/i.test(natural535)) text='Hello! Please check me in\n#CI-'+mapped523+'-C';
+            var clean551=/^Hello! Please send me the menu\.(?:\r?\nTable: ([A-Za-z0-9]{1,12}))?(?:\r?\nParty: ([^\r\n]{1,100}))?(?:\r?\nEvent: ([^\r\n]{1,100}))?$/i.exec(natural535);
+            if(clean551){
+              var label551=function(v){return String(v||'').trim().replace(/\s+/g,'_').replace(/[^A-Za-z0-9_]/g,'').slice(0,30);};
+              var party551=label551(clean551[2]), event551=label551(clean551[3]);
+              if((clean551[2]&&!party551)||(clean551[3]&&!event551)){ent.result='Invalid event label';log.push(ent);return;}
+              text='Hello! Please send me the menu\n#CI-'+mapped523+'-'+(clean551[1]?'T'+clean551[1]:(party551||event551?'C':'M'))+(party551?'-P'+party551:'')+(event551?'-E'+event551:'');
+            } else if(/^Hello! Please check me in\.$/i.test(natural535)) text='Hello! Please check me in\n#CI-'+mapped523+'-C';
           }
           var q523=bnxGgQrFirst_(text);
           if(q523 && q523.clientId!==mapped523){ent.result='REJECTED — client mismatch';log.push(ent);return;}
@@ -385,6 +388,7 @@ function bnxWaHandle_(body, log) {
           else { n++; ent.result = r.command ? ('command ' + r.command) : ('SAVED crn=' + (r.crn || '') + ' name=' + (r.customerName || '(none)') + ' visits=' + (r.visitCount || 1) + (r.reply ? ' reply=' + String(r.reply).slice(0, 40) : ''));
             /* 2026-11-13 WhatsApp-first table QR ("Send me the menu … #CI-…") → menu card with the one-visit link */
             var qf = !r.command && bnxGgQrFirst_(text);
+            if(qf && !qf.menuOnly && !qf.eventName && !qf.privateHint){ try { bnx540Record_(qf.clientId,bnxGgMobile_(m.from),r.customerName||names[m.from]||'',qf.tableId,m.id); } catch(ex){ent.result+=' · GUEST QUEUE ERROR '+String(ex.message||ex); cache.remove('wam_'+m.id); } }
             if(qf){ try { var mr=bnxGgQrReplyV2_(qf,bnxGgMobile_(m.from),r.customerName||names[m.from]||'',r.visitCount); ent.result+=' · QR REPLY '+(mr.sent?'sent':String(mr.error||'skipped')); } catch(e){ent.result+=' · QR REPLY ERROR '+String(e.message||e).slice(0,100);} } }
 
         } catch (e) { ent.result = 'ERROR — ' + String(e.message || e).slice(0, 160); cache.remove('wam_' + m.id); }
@@ -640,10 +644,18 @@ function bnxGgSold_(cid, rows, cfg) {
   return sold;
 }
 function bnxGgExpireWrite_(sh, rows) { rows.forEach(function (b) { if (b._expire) bnxGgSet_(sh, b._row, { STATUS: 'EXPIRED', UPDATED_AT: bnxGgIst_() }); }); }
+// V545: one public event policy, independent of ticket settings. Dates use IST calendar days.
+function bnxGgEventVisible545_(e,ids,today){
+ if(!e || ids.indexOf(String(e.id))<0 || !/^(true|yes|1|active)$/i.test(String(e.active))) return false;
+ if(/^(cancelled|canceled|draft|completed|expired)$/i.test(String(e.status||''))) return false;
+ if(typeof bnxQrpIsCfg_==='function' && bnxQrpIsCfg_(e)) return false;
+ if(/^BNXCFG:/.test(String(e.description||'')) || /GUEST SCREEN SETTINGS/.test(String(e.title||''))) return false;
+ var date=bnxGgDate_(e.date); return !!date && date>=today;
+}
 function bnxGgEventsWithTickets_(cid, publicOnly) {
-  var evs = []; try { evs = bnxQrpEvents_(cid, publicOnly).filter(function (e) { return !(typeof bnxQrpIsCfg_ === 'function' && bnxQrpIsCfg_(e)); }); } catch (e) { Logger.log('events: ' + e.message); }
+  var evs = []; try { evs = bnxQrpEvents_(cid, false).filter(function (e) { return !(typeof bnxQrpIsCfg_ === 'function' && bnxQrpIsCfg_(e)); }); } catch (e) { Logger.log('events: ' + e.message); }
   var cfg = bnxGgCfg_(cid), types = bnxGgTypes_(cid), bsh = bnxGgBookSh_(cid), rows = bnxGgRows_(bsh), sold = bnxGgSold_(cid, rows, cfg);
-  if(publicOnly){var approved=bnxGgPublicEventIds_(cid);evs=evs.filter(function(e){return approved.indexOf(String(e.id))>=0;});}
+  if(publicOnly){var approved=bnxGgPublicEventIds_(cid);evs=evs.filter(function(e){return bnxGgEventVisible545_(e,approved,bnxGgIst_('yyyy-MM-dd'));});}
   return evs.map(function (e) {
     var t = types.filter(function (x) { return x.eventId === e.id && (!publicOnly || x.active); }).map(function (x) {
       var o = { typeId: x.typeId, name: x.name, price: x.price, qty: x.qty, maxPer: x.maxPer, left: Math.max(0, x.qty - (sold[x.typeId] || 0)), active: x.active, note: x.note };
@@ -662,7 +674,7 @@ function bnxGgTicketBook_(p) {
   if (!name) return { success: false, error: 'Enter your name' };
   if (bnxGgOver_('ggtb_m_' + cid + '_' + mobile + '_' + bnxGgIst_('yyyyMMdd'), 8, 90000)) return { success: false, error: 'Too many bookings from this number today — please contact us' };
   if (p.requestId) { var hit = CacheService.getScriptCache().get('ggtb_req_' + cid + '_' + String(p.requestId).slice(0, 80)); if (hit) return JSON.parse(hit); }
-  var ev = bnxQrpEvents_(cid, true).filter(function (e) { return bnxGgPublicEventIds_(cid).indexOf(String(e.id))>=0 && e.id === String(p.eventId || '') && !(typeof bnxQrpIsCfg_ === 'function' && bnxQrpIsCfg_(e)); })[0];
+  var ev = bnxQrpEvents_(cid, false).filter(function (e) { return bnxGgEventVisible545_(e,bnxGgPublicEventIds_(cid),bnxGgIst_('yyyy-MM-dd')) && e.id === String(p.eventId || '') && !(typeof bnxQrpIsCfg_ === 'function' && bnxQrpIsCfg_(e)); })[0];
   if (!ev) return { success: false, error: 'This event is no longer open for booking' };
   var type = bnxGgTypes_(cid, ev.id).filter(function (t) { return t.typeId === String(p.typeId || '') && t.active; })[0];
   if (!type) return { success: false, error: 'Ticket type not available' };
@@ -765,14 +777,14 @@ function bnxGgMenuReply_(cid, mobile, name, q) {
   if (!mobile) return { sent: false, error: 'no mobile' };
   var site = bnxGgSite_(cid); if (!site) return { sent: false, error: 'Growth Hub › Settings › Website folder (siteUrl) not set' };
   var cfg = bnxGgCfg_(cid), br = bnxGgBrand_(cid), tok = bnxGgTokNew_(cid, mobile, name, q.tableId, 'MENU');
-  var url = site + 'customer-order.html?client=' + encodeURIComponent(cid) + (q.tableId ? '&table=' + encodeURIComponent(q.tableId) : '')
-    + '' + (cfg.waOrder ? '&order=1' : '') + '&wt=' + tok;
+  var url = site + (cfg.waOrder ? 'customer-order.html?client=' : 'restaurant-menu.html?client=') + encodeURIComponent(cid) + (q.tableId ? '&table=' + encodeURIComponent(q.tableId) : '')
+    + '&menus=food,bar,cocktail' + (cfg.waOrder ? '&order=1' : '') + '&wt=' + tok;
   var eventLabel = '';
   if(q.eventName){ try { var match=bnxQrpEvents_(cid,false).filter(function(e){return String(e.id)===q.eventName;})[0]; if(match && match.active!==false && !match.past) eventLabel=String(match.title||''); } catch(e){} }
   var first = bnxGgFirst_(name);
   var body = (first ? 'Hi ' + first + '! ' : '') + (cfg.waCheckinText || 'You have checked in, and we are glad to have you here.')
     + (q.tableId ? '\n\nTable ' + q.tableId : '') + (eventLabel ? '\nEvent: '+eventLabel : '') + (cfg.waOrder ? '\nOrder from your phone and pay by UPI — no waiting.' : '') + (br.name ? '\n\n' + br.name.toUpperCase() : '') + (cfg.waMenuBook ? '\nMenu book: '+site+'menu-book.html?c='+encodeURIComponent(cid)+'&table='+encodeURIComponent(q.tableId) : '');
-  return bnxGgCta_(cid, mobile, br.logo, body, 'Powered by Balaji NextGen', cfg.waMenuBtn || 'Explore our menu', url);
+  return bnxGgCta_(cid, mobile, br.logo, body, 'Powered by Balaji NextGen', cfg.waOrder ? 'View menu & order' : (cfg.waMenuBtn || 'Explore our menu'), url);
 }
 /* "I have paid" from the QR menu → GUEST_PAYMENTS (CLAIMED). Staff confirm against the bank app in Growth Hub › Payments. */
 function bnxGgPayClaim_(p) {
@@ -863,7 +875,7 @@ function bnxGgThanksSend_(cid, cfg, br, site, mobile, name, table) {
    LANDING PAGE (one public call)
    ═════════════════════════════════════════════════════════════════════════════════════════════════════════ */
 function bnxGgLanding_(cid) {
-  var cache = CacheService.getScriptCache(), ck = 'gglanding_' + cid, hit = cache.get(ck);
+  var cache = CacheService.getScriptCache(), ck = 'gglanding_' + cid, hit = null;
   if (hit) { try { return JSON.parse(hit); } catch (e) {} }
   var pub = {}; try { pub = bnxPublicMenu_(cid); } catch (e) { pub = {}; }
   var cfg = bnxGgCfg_(cid), info = pub.info || {};
@@ -877,7 +889,7 @@ function bnxGgLanding_(cid) {
     menu: { cards: (pub.cards || []).map(function (c) { return { type: c.cardType, name: c.name, url: c.fileUrl }; }), popular: popular,
       categories: Object.keys(cats).slice(0, 16), itemCount: (pub.food || []).length + (pub.bar || []).length, orderOn: !!cfg.menuOrderOn },
     video: (pub.promo && pub.promo.video && pub.promo.video.active) ? pub.promo.video.videoUrl : '',
-    events: cfg.ticketsOn ? bnxGgEventsWithTickets_(cid, true) : (pub.promo && pub.promo.events || []).filter(function (e) { return bnxGgPublicEventIds_(cid).indexOf(String(e.id))>=0 && !/^BNXCFG:/.test(String(e.description || '')) && !/GUEST SCREEN SETTINGS/.test(String(e.title || '')); }).map(function (e) { return { id: e.id, title: e.title, date: e.date, time: e.time, venue: e.venue, description: e.description, posterImg: e.posterImg, tickets: [] }; }),
+    events: bnxGgEventsWithTickets_(cid, true).map(function(e){if(!cfg.ticketsOn)e.tickets=[];return e;}),
     resv: { on: cfg.resvOn, open: cfg.resvOpen, close: cfg.resvClose, slotMin: cfg.slotMin, maxPax: cfg.maxPax, maxDays: cfg.maxDays, leadMin: cfg.leadMin,
       areas: String(cfg.areas || '').split(',').map(function (s) { return s.trim(); }).filter(String), occasions: String(cfg.occasions || '').split(',').map(function (s) { return s.trim(); }).filter(String),
       closedDays: cfg.closedDays, today: bnxGgIst_('yyyy-MM-dd') },
@@ -1621,7 +1633,7 @@ function bnxGgQrReplyV2_(q,mobile,name,visitCount){
     if(q.eventName)return {sent:false,error:'Invalid menu event reference'};
     if(!cfg.waAutoMenu)return {sent:false,error:'Menu reply disabled'};
     var title=bnxGgProp_('RESTAURANT_NAME',cid)||'our restaurant';
-    var url=site+'restaurant-menu.html?client='+encodeURIComponent(cid);
+    var url=site+'restaurant-menu.html?client='+encodeURIComponent(cid)+'&menus=food,bar,cocktail';
     var book=site+'menu-book.html?c='+encodeURIComponent(cid);
     var message='Welcome to '+title+'!\nExplore our Digital Menu and Menu Book.\n\nMenu Book: '+book;
     var sent=bnxGgCta_(cid,mobile,'',message,'Powered by Balaji NextGen','Explore Digital Menu',url);
@@ -1633,12 +1645,12 @@ function bnxGgQrReplyV2_(q,mobile,name,visitCount){
   var br=bnxGgBrand_(cid),body=(Number(visitCount)>1?'Welcome back to ':'Welcome to ')+(br.name||'our restaurant')+'!\n'+(name?'Hi '+bnxGgFirst_(name)+'! ':'')+'Your check-in is complete.';
   // Only explicitly allowlisted public event IDs may appear in WhatsApp.
   var ids=bnxGgPublicEventIds_(cid);
-  var today=bnxGgBizDay_(),events=[]; try { events=bnxQrpEvents_(cid,true).filter(function(e){return ids.indexOf(String(e.id))>=0&&e.date>=today&&e.active!==false&&!e.past;}); } catch(err) { Logger.log('WA event lookup failed: '+String(err.message||err)); if(q.eventName)return {sent:false,error:'Event validation unavailable'}; }
+  var today=bnxGgIst_('yyyy-MM-dd'),events=[]; try { events=bnxQrpEvents_(cid,false).filter(function(e){return bnxGgEventVisible545_(e,ids,today);}); } catch(err) { Logger.log('WA event lookup failed: '+String(err.message||err)); if(q.eventName)return {sent:false,error:'Event validation unavailable'}; }
   if(q.eventName){events=events.filter(function(e){return String(e.id)===q.eventName;}); if(!events.length)return bnx523Text_(cid,'91'+mobile,'Please contact restaurant staff to confirm your event invitation.');} else events=events.filter(function(e){return e.date===today?cfg.waTodayEvents:cfg.waUpcomingEvents;});
   events.sort(function(a,b){return String(a.date+' '+a.time).localeCompare(String(b.date+' '+b.time));});
   events.slice(0,8).forEach(function(e){body+='\n\n'+(e.date===today?'Today: ':'Upcoming: ')+e.title+' · '+e.date+' '+(e.time||'')+' '+(e.venue||'');});
-  var result=bnxGgCta_(cid,mobile,br.logo,body,'Powered by Balaji NextGen','Explore events',site+'restaurant-landing.html?client='+encodeURIComponent(cid)+'#events');
-  if(!result.sent){ var reason=result.error; result=bnxGgWaSend_(cid,mobile,{type:'text',text:{body:body.slice(0,3000)+'\n\n'+site+'restaurant-landing.html?client='+encodeURIComponent(cid)+'#events'}}); Logger.log('WA welcome CTA rejected: '+String(reason||'')+'; text fallback '+(result.sent?'accepted':String(result.error||''))); }
+  var result=bnxGgCta_(cid,mobile,br.logo,body,'Powered by Balaji NextGen','Explore Events',site+'restaurant-landing.html?client='+encodeURIComponent(cid)+'&welcome=1#events');
+  if(!result.sent){ var reason=result.error; result=bnxGgWaSend_(cid,mobile,{type:'text',text:{body:body.slice(0,3000)+'\n\n'+site+'restaurant-landing.html?client='+encodeURIComponent(cid)+'&welcome=1#events'}}); Logger.log('WA welcome CTA rejected: '+String(reason||'')+'; text fallback '+(result.sent?'accepted':String(result.error||''))); }
   if(result.sent && cfg.waEventPoster) events.slice(0,3).forEach(function(e){if(/^https:\/\//i.test(String(e.posterImg||''))) {try {bnxGgWaSend_(cid,mobile,{type:'image',image:{link:e.posterImg,caption:String(e.title+' · '+e.date+' '+(e.time||'')).slice(0,500)}});}catch(err){Logger.log('Event poster failed: '+err.message);}}}); return result;
 }
 
@@ -1659,7 +1671,7 @@ function bnxGgSetPublicApproval_(cid,id,approved){
  var lock=LockService.getScriptLock(); if(!lock.tryLock(5000))throw new Error('Busy; retry approval');
  try { var ev=bnxQrpEvents_(cid,false).filter(function(e){return String(e.id)===id && !(typeof bnxQrpIsCfg_==='function'&&bnxQrpIsCfg_(e));})[0];
  if(!ev || !/^[A-Za-z0-9_]{1,30}$/.test(id))throw new Error('Unknown event');
- if(approved && (ev.past || !/^(true|yes|1|active)$/i.test(String(ev.active))))throw new Error('Event must be active and current');
+ if(approved && !bnxGgEventVisible545_(ev,[id],bnxGgIst_('yyyy-MM-dd')))throw new Error('Event must be active and current');
  var ids=bnxGgPublicEventIds_(cid).filter(function(x){return x!==id;}); if(approved)ids.push(id);
  PropertiesService.getScriptProperties().setProperty('WA_PUBLIC_EVENTS_'+cid,ids.join(',')); bnxGgClearLanding_(cid);
  } finally {lock.releaseLock();}
@@ -1754,3 +1766,20 @@ function bnx524LedgerCommand_(cid,from,c){
  }catch(e){msg='Account statement unavailable. Please ask staff to verify your registered number and account records.';}
  var out=bnx523Text_(cid,from,msg);out.command=c;return out;
 }
+
+/* V540: verified WhatsApp arrivals, separate from financial records. */
+function bnx540Sheet_(cid){return bnxGgTab_(cid,'TRANSACTIONS','GUEST_STEWARD_QUEUE',['ID','CLIENT_ID','BUSINESS_DAY','CREATED_AT','NAME','MOBILE','TABLE','STATUS','OWNER','UPDATED_AT']);}
+function bnx540Record_(cid,mobile,name,table,id){
+ if(!mobile||!id)return; var l=LockService.getScriptLock();l.waitLock(15000);try{
+ var sh=bnx540Sheet_(cid),day=bnxGgBizDay_(),rows=bnxGgRows_(sh);
+ if(rows.some(function(x){return String(x.ID)===String(id)|| (x.BUSINESS_DAY===day&&String(x.MOBILE)===mobile&&String(x.TABLE||'')===String(table||'')&&/^(NEW|CLAIMED)$/.test(x.STATUS));}))return;
+ bnxGgAppend_(sh,{ID:id,CLIENT_ID:cid,BUSINESS_DAY:day,CREATED_AT:bnxGgIst_(),NAME:bnxGgName_(name).replace(/^[=+@-]/,''),MOBILE:mobile,TABLE:table||'',STATUS:'NEW'});
+ SpreadsheetApp.flush();}finally{l.releaseLock();}}
+function bnx540Guest_(s,p,a){var cid=String(s.CLIENT_ID),who=String(s.USER_ID||s.USER_NAME||'');if(!who)return {success:false,error:'Staff identity unavailable'};
+ var l=LockService.getScriptLock();l.waitLock(15000);try{var sh=bnx540Sheet_(cid),rows=bnxGgRows_(sh).filter(function(x){return x.CLIENT_ID===cid&&x.BUSINESS_DAY===bnxGgBizDay_();});
+ if(a==='GET_GUEST_QUEUE')return {success:true,data:rows.filter(function(x){return x.STATUS==='NEW'||(x.STATUS==='CLAIMED'&&x.OWNER===who);}).map(function(x){return {id:x.ID,name:x.NAME,table:x.TABLE,time:x.CREATED_AT,mobile:'••••••'+String(x.MOBILE).slice(-4),status:x.STATUS};})};
+ var x=rows.filter(function(x){return String(x.ID)===String(p.id);})[0];if(!x)return {success:false,error:'Guest not found'};
+ if(a==='RELEASE_GUEST_QUEUE'){if(x.OWNER!==who||x.STATUS!=='CLAIMED')return {success:false,error:'Not your guest'};bnxGgSet_(sh,x._row,{STATUS:'NEW',OWNER:'',UPDATED_AT:bnxGgIst_()});SpreadsheetApp.flush();return {success:true};}
+ if(x.STATUS!=='NEW'&&!(x.STATUS==='CLAIMED'&&x.OWNER===who))return {success:false,error:'Already picked by another steward'};
+ bnxGgSet_(sh,x._row,{STATUS:'CLAIMED',OWNER:who,UPDATED_AT:bnxGgIst_()});SpreadsheetApp.flush();return {success:true,data:{name:x.NAME,mobile:String(x.MOBILE),table:x.TABLE}};
+ }finally{l.releaseLock();}}
