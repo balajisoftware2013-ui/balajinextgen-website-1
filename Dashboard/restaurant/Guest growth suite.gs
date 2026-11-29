@@ -191,7 +191,7 @@ var GG_CFG_DEFAULT = {
   maxDays: 60, leadMin: 60, closedDays: '', areas: 'Indoor, Outdoor, Bar, Private dining', occasions: 'Birthday, Anniversary, Date night, Business, Party',
   ticketsOn: true, ticketHoldMin: 0, upiId: '', upiName: '', fbOn: true, fbLowAlert: 3, alertEmail: '', reviewUrl: '',
   tagline: '', about: '', hours: '', instagram: '', facebook: '', mapUrl: '', coverUrl: '', brandColor: '', menuOrderOn: false,
-  waAutoMenu: true, waTodayEvents: true, waUpcomingEvents: true, waEventPoster: true, waMenuBook: true, waMarketing: false, waSmsFallback: false, waGreeting: true, waQrWelcome: true, siteUrl: '', waOrder: true, waCheckinText: '', waMenuBtn: '', waThanksText: '', waRateBtn: '', waThanksDelayMin: 30
+  qrMenuMode: 'wa', waAutoMenu: true, waTodayEvents: true, waUpcomingEvents: true, waEventPoster: true, waMenuBook: true, waMarketing: false, waSmsFallback: false, waGreeting: true, waQrWelcome: true, siteUrl: '', waOrder: true, waCheckinText: '', waMenuBtn: '', waThanksText: '', waRateBtn: '', waThanksDelayMin: 30
 };
 function bnxGgCfg_(cid) {
   var o = {}; try { o = JSON.parse(PropertiesService.getScriptProperties().getProperty('GG_CFG_' + cid) || '{}') || {}; } catch (e) { o = {}; }
@@ -210,6 +210,7 @@ function bnxGgCfgSave_(cid, inp) {
     else if (k === 'upiId') { var up = String(inp[k] || '').trim(); cur[k] = (!up || /^[A-Za-z0-9._-]{2,64}@[A-Za-z0-9.-]{2,64}$/.test(up)) ? up : cur[k]; }
     else if (k === 'alertEmail') { var em = String(inp[k] || '').trim(); cur[k] = (!em || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) ? em.slice(0, 120) : cur[k]; }
     else if (k === 'brandColor') { var bc = String(inp[k] || '').trim(); cur[k] = (!bc || /^#[0-9a-f]{6}$/i.test(bc)) ? bc : cur[k]; }
+    else if (k === 'qrMenuMode') cur[k] = /^(wa|menu|book|order|events)$/.test(String(inp[k])) ? String(inp[k]) : cur[k];
     else if (k === 'waMenuBtn' || k === 'waRateBtn') cur[k] = bnxGgTxt_(inp[k], 20);
     else cur[k] = bnxGgTxt_(inp[k], k === 'about' ? 1200 : /^wa.*Text$/.test(k) ? 600 : 300);
   });
@@ -360,6 +361,11 @@ function bnxWaHandle_(body, log) {
               var party551=label551(clean551[2]), event551=label551(clean551[3]);
               if((clean551[2]&&!party551)||(clean551[3]&&!event551)){ent.result='Invalid event label';log.push(ent);return;}
               text='Hello! Please send me the menu\n#CI-'+mapped523+'-'+(clean551[1]?'T'+clean551[1]:(party551||event551?'C':'M'))+(party551?'-P'+party551:'')+(event551?'-E'+event551:'');
+            } else if(/^Hello! Please check me in for event /i.test(natural535)) {
+              var label581=natural535.replace(/^Hello! Please check me in for event /i,'').replace(/\.$/,'').trim().toLowerCase();
+              var matches581=bnxQrpEvents_(mapped523,false).filter(function(e){return bnxGgEventVisible545_(e,bnxGgPublicEventIds_(mapped523),bnxGgIst_('yyyy-MM-dd')) && String(e.title).trim().toLowerCase()===label581;});
+              if(matches581.length!==1){var msg581=bnx523Text_(mapped523,m.from,matches581.length?'Multiple events have this name. Please ask staff to confirm the event.':'This event is not publicly available. Please contact restaurant staff.');ent.result='EVENT NOT RESOLVED';log.push(ent);return;}
+              text='Hello! Please check me in\n#CI-'+mapped523+'-C-E'+matches581[0].id;
             } else if(/^Hello! Please check me in\.$/i.test(natural535)) text='Hello! Please check me in\n#CI-'+mapped523+'-C';
           }
           var q523=bnxGgQrFirst_(text);
@@ -878,6 +884,7 @@ function bnxGgThanksSend_(cid, cfg, br, site, mobile, name, table) {
    ═════════════════════════════════════════════════════════════════════════════════════════════════════════ */
 function bnxGgLanding_(cid) {
   var cache = CacheService.getScriptCache(), ck = 'gglanding_' + cid, hit = null;
+  try { hit=cache.get(ck); } catch(e){}
   if (hit) { try { return JSON.parse(hit); } catch (e) {} }
   var pub = {}; try { pub = bnxPublicMenu_(cid); } catch (e) { pub = {}; }
   var cfg = bnxGgCfg_(cid), info = pub.info || {};
@@ -904,7 +911,7 @@ function bnxGgClearLanding_(cid) { try { CacheService.getScriptCache().remove('g
 /* ═════════════════════════════════════════════════════════════════════════════════════════════════════════
    PUBLIC DISPATCH  (GET ?action=GUEST_CHECKIN&mode=…)  — returns null when the mode is not ours
    ═════════════════════════════════════════════════════════════════════════════════════════════════════════ */
-var GG_PUBLIC_MODES = /^(WA_STATUS|LANDING|RESV_SLOTS|RESERVE|RESV_STATUS|RESV_CANCEL|TICKET_BOOK|TICKET_STATUS|FEEDBACK|WA_TOKEN|PAY_INFO|PAY_CLAIM)$/;
+var GG_PUBLIC_MODES = /^(QR_MENU_ROUTE|WA_STATUS|LANDING|RESV_SLOTS|RESERVE|RESV_STATUS|RESV_CANCEL|TICKET_BOOK|TICKET_STATUS|FEEDBACK|WA_TOKEN|PAY_INFO|PAY_CLAIM)$/;
 function bnxGgPublic_(p) {
   p = p || {};
   var mode = String(p.mode || '').toUpperCase();
@@ -918,6 +925,10 @@ function bnxGgPublic_(p) {
     if (bnxGgOver_('ggp_' + cid + '_' + mode + '_' + slot, mode === 'LANDING' || mode === 'RESV_SLOTS' || mode === 'WA_STATUS' || mode === 'WA_TOKEN' || mode === 'PAY_INFO' ? 3000 : 600, 900)) throw new Error('Busy — please try again in a few minutes');
     if (limits[mode] && bnxGgOver_('ggpd_' + cid + '_' + mode + '_' + (dev || p.mobileNo || 'x') + '_' + slot, limits[mode] / 4, 900)) throw new Error('Too many attempts — please wait a few minutes');
     switch (mode) {
+      case 'QR_MENU_ROUTE':
+        var qc=bnxGgCfg_(cid), mode581=qc.qrMenuMode, num581='';
+        if(mode581==='wa' && qc.waAutoMenu){var ai581=bnxWaApiInfo_(cid); if(ai581.ok)num581=ai581.number;}
+        out={success:true,mode:'QR_MENU_ROUTE',destination:mode581,number:num581}; break;
       case 'WA_STATUS': return bnxWaStatus_(p);
       case 'LANDING': out = bnxGgLanding_(cid); break;
       case 'RESV_SLOTS': var d = bnxGgDate_(p.date); var cfg = bnxGgCfg_(cid); var why = bnxGgResvCheck_(cid, cfg, d, '00:00');
@@ -1210,7 +1221,7 @@ function bnxGgHub_(action, b) {
 
     case 'GG_WA_MONITOR': { var denied = bnxGgAuth_(b); if (denied) return denied; return {success:true,data:bnxWaMonitor517_(cid)}; }
     case 'GG_CFG_GET': return { success: true, data: { cfg: bnxGgCfg_(cid), wa: bnxGgWaState_(cid), build: BNX_GG_BUILD, name: bnxGgBrand_(cid).name } };
-    case 'GG_CFG_SAVE': { var c = bnxGgCfgSave_(cid, b.cfg || {}); bnxGgClearLanding_(cid); return { success: true, data: c }; }
+    case 'GG_CFG_SAVE': { if(b.cfg && b.cfg.qrMenuMode!==undefined){var t581=String(b.sessionToken||'').trim(),u581=null;if(t581 && !CacheService.getScriptCache().get('sessrev_'+t581) && typeof bnxVerifySessionUncached_==='function')u581=bnxVerifySessionUncached_(t581,cid);if(!u581||u581.__transient||String(u581.CLIENT_ID||'')!==cid||!/^(ADMIN|OWNER|MANAGER|SUPER_ADMIN)$/.test(String(u581.ROLE||'').toUpperCase()))return {success:false,error:'Verified management session required to change QR routing'};} var c = bnxGgCfgSave_(cid, b.cfg || {}); bnxGgClearLanding_(cid); return { success: true, data: c }; }
     case 'GG_OVERVIEW': return { success: true, data: bnxGgOverview_(cid) };
 
     case 'GG_FEEDBACK_LIST': {
