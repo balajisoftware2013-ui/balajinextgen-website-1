@@ -13,7 +13,7 @@
        doGet : BNX_WHOAMI · PUBLIC_MENU · GUEST_CHECKIN here, everything else to the older doGet.
    Replaces the old zz_store-router.gs AND Store voucher fast.gs (both merged below — delete those two files).
    Check after deploy: open  <exec URL>?action=BNX_WHOAMI  → must show build GS-2026.11.19-v22 and coreRouter:true.  */
-var BNX_FINAL_BUILD = 'GS-2026.11.29-v523-wa-commands';
+var BNX_FINAL_BUILD = 'GS-2026.11.29-v553-guest-approval';
 
 function bnxGetGrnRegisterFast_(session) {
   var cid = session.CLIENT_ID, items = {}, sup = {}, hdr = {};
@@ -791,6 +791,13 @@ function bnxVoucherFastSelfTest() {
       return wr;
     }
     if (!payload) return prevPost ? prevPost(e) : core(e);                       /* form posts / non-JSON (public forms) */
+    if (/^(GET|CLAIM|RELEASE)_GUEST_QUEUE$/.test(action)) {
+      try { var gc=String(payload.clientId||'').trim().toUpperCase(), gs=bnxVerifySession(String(payload.sessionToken||''),gc);
+        if(!gs||gs.__transient||!gc||String(gs.CLIENT_ID||'').toUpperCase()!==gc)return out({success:false,error:'Unauthorized client'});
+        if(!/^(STEWARD|WAITER|ADMIN|SUPER_ADMIN|OWNER|MANAGER|CASHIER)$/i.test(String(gs.ROLE||gs.USER_ROLE||'')))return out({success:false,error:'Guest access denied'});
+        return out(bnx540Guest_(gs,payload,action)); } catch(err){return out({success:false,error:String(err.message||err)});}
+    }
+
 
     /* 2026-11-27 "all loading takes time": slow-changing admin lists (promotions, 3D/AR menu) are kept 2-5 min per client on
        the server; any save / delete / upload / sync of the same family clears them at once. */
@@ -856,19 +863,31 @@ function bnxVoucherFastSelfTest() {
         if (!qrs || qrs.__transient) return out({ success: false, error: 'Invalid or expired session' });
         /* 2026-11-27 POS / dashboard "✅ Send to kitchen": the QR order becomes a real order through the normal SAVE_ORDER path
            (same as the steward app: Order Register › CUSTOMER, KOT print queue, auto WhatsApp) — then the request is CONFIRMED */
+        if (!/^(SUPER[ _-]?ADMIN|ADMIN|OWNER|MANAGER|CASHIER|STEWARD|WAITER|DEVELOPER|RESTAURANT[ _-]?MANAGER)$/i.test(String(qrs.ROLE || '').trim())) return out({success:false,error:'Guest order permission required'});
+        if (action === 'QR_ORDER_SET' && !((payload.create && String(payload.status).toUpperCase()==='CONFIRMED') || String(payload.status).toUpperCase()==='REJECTED')) return out({success:false,error:'Use Confirm & KOT or Reject in the updated app'});
         if (action === 'QR_ORDER_SET' && payload.create && String(payload.status).toUpperCase() === 'CONFIRMED') {
-          var qcid2 = String(qrs.CLIENT_ID).toUpperCase(), Rq = bnxQrqRows_(qcid2, 2), oq = Rq.rows.filter(function (r) { return r.REQ_ID === String(payload.reqId || ''); })[0];
-          if (!oq) return out({ success: false, error: 'Order not found' });
-          if (oq.STATUS === 'CONFIRMED' || oq.STATUS === 'REJECTED') return out({ success: false, error: 'Already ' + oq.STATUS + (oq.STEWARD ? ' by ' + oq.STEWARD : '') });
+          var qcid2 = String(qrs.CLIENT_ID).toUpperCase(), oq, claim = LockService.getScriptLock();
+          if (!claim.tryLock(1500)) return out({success:false,error:'Busy — refresh and retry'});
+          try {
+            var Rq = bnxQrqRows_(qcid2, 2); oq = Rq.rows.filter(function(r){return r.REQ_ID===String(payload.reqId||'');})[0];
+            if (!oq || oq.STATUS !== 'PENDING') return out({success:false,error:'Order unavailable or already being handled; refresh'});
+            Rq.sh.getRange(oq._row,12,1,5).setValues([['APPROVING',String(qrs.FULL_NAME||qrs.USERNAME||qrs.USER_ID||''),'',new Date(),'']]);
+            SpreadsheetApp.flush();
+            var qc=CacheService.getScriptCache(); qc.put('qrqv_'+qcid2,Utilities.getUuid(),21600); qc.put('qrqst_'+qcid2+'_'+oq.REQ_ID,'APPROVING|',21600);
+          } finally {claim.releaseLock();}
           var its = []; try { its = JSON.parse(oq.ITEMS_JSON || '[]'); } catch (x) {}
           var bd2 = Utilities.formatDate(new Date(Date.now() - 6 * 3600e3), 'Asia/Kolkata', 'yyyy-MM-dd');
           var so = { action: 'SAVE_ORDER', clientId: qcid2, sessionToken: payload.sessionToken, requestId: 'qrq-' + oq.REQ_ID, tableId: String(oq.TABLE_ID || ''), orderSource: 'CUSTOMER', ORDER_SOURCE: 'CUSTOMER', waiter: String(qrs.FULL_NAME || qrs.USERNAME || ''), stewardName: String(qrs.FULL_NAME || qrs.USERNAME || ''), STEWARD_NAME: String(qrs.FULL_NAME || qrs.USERNAME || ''), stewardId: String(qrs.USER_ID || ''), STEWARD_ID: String(qrs.USER_ID || ''), covers: 1,
             orderType: oq.TABLE_ID ? 'DINEIN' : 'TAKEAWAY', customerName: oq.CUSTOMER_NAME || 'Guest', CUSTOMER_NAME: oq.CUSTOMER_NAME || 'Guest', mobileNo: String(oq.CUSTOMER_MOBILE || ''), customerMobile: String(oq.CUSTOMER_MOBILE || ''),
-            notes: oq.NOTES || '', billAmount: Number(oq.TOTAL) || 0, orderDate: bd2, businessDate: bd2, BUSINESS_DATE: bd2, orderTime: Utilities.formatDate(new Date(), 'Asia/Kolkata', 'HH:mm'), qrReqId: oq.REQ_ID,
+            notes: oq.NOTES || '', billAmount: Number(oq.TOTAL) || 0, orderDate: Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyy-MM-dd'), businessDate: bd2, BUSINESS_DATE: bd2, orderTime: Utilities.formatDate(new Date(), 'Asia/Kolkata', 'HH:mm'), qrReqId: oq.REQ_ID,
             items: its.map(function (i) { var q = Number(i.qty) || 1, r = Number(i.price) || 0, g = String(i.groupType || 'KITCHEN'); return { id: i.id, ITEM_ID: i.id, itemId: i.id, name: i.name, ITEM_NAME: i.name, itemName: i.name, qty: q, QUANTITY: q, price: r, rate: r, RATE: r, amount: q * r, groupType: g, GROUP_TYPE: g, taxRate: Number(i.taxRate) || 0, TAX_RATE: Number(i.taxRate) || 0 }; }) };
+          if (!its.length) return out({success:false,error:"QR request has no items"});
+          so.locationId = BNX529_location_(qcid2, so.tableId, qrs.LOCATION_ID);
           var sr = core({ postData: { contents: JSON.stringify(so) } }), sj = {}; try { sj = JSON.parse(sr.getContent()); } catch (x) {}
-          if (!sj || sj.success === false) return out({ success: false, error: 'Kitchen save failed: ' + (sj && (sj.error || sj.message) || 'no answer') });
-          var ono = String(sj.orderNo || (sj.data && (sj.data.ORDER_NO || sj.data.orderNo)) || '');
+          if (!sj || sj.success !== true) return out({ success: false, error: 'Kitchen save failed: ' + (sj && (sj.error || sj.message) || 'no answer') });
+          var checked = BNX529_verify_(qcid2, String(sj.transactionId || (sj.data && sj.data.ORDER_ID) || ''), its.length);
+          if (!checked) return out({success:false,error:'Order items not verified. Do not re-create; ask administrator to inspect request '+oq.REQ_ID});
+          var ono = String(checked.ORDER_NUMBER || '');
           /* KOT to every printer by section (Kitchen / Bar / Hukka) — the same print queue the steward app and POS use */
           var kno = String(sj.kotNo || sj.kotNumber || (sj.data && (sj.data.KOT_NUMBER || sj.data.kotNo || sj.data.KOT_NO)) || ono || oq.REQ_ID), grp = {}, printed = [];
           its.forEach(function (i) { var g = String(i.groupType || '').toUpperCase(), nm = String(i.name || '');
@@ -877,7 +896,7 @@ function bnxVoucherFastSelfTest() {
           var roles = Object.keys(grp), jobs = roles.map(function (role, k) { return { id: ('K-' + qcid2 + '-' + kno + '-' + role + '-QR').replace(/[^A-Za-z0-9_.:-]/g, ''), role: role, table: String(oq.TABLE_ID || ''),
             waiter: String(qrs.FULL_NAME || qrs.USERNAME || ''), covers: '', items: grp[role], kotNo: kno, orderNo: ono, splitIndex: k + 1, splitTotal: roles.length, customerName: String(oq.CUSTOMER_NAME || ''),
             remarks: String(oq.NOTES || '').slice(0, 200), reprint: false, from: 'QR' }; });
-          if (payload.noPrint) { printed = ['PHONE']; jobs = []; }   /* steward phone with the HAPPYSERVE app prints the KOT itself, straight to the printer */
+          if (false) { printed = ['PHONE']; jobs = []; }   /* steward phone with the HAPPYSERVE app prints the KOT itself, straight to the printer */
           if (jobs.length) { try { var pq = core({ postData: { contents: JSON.stringify({ action: 'PRINT_QUEUE_ADD', clientId: qcid2, sessionToken: payload.sessionToken, jobs: jobs }) } }), pj = JSON.parse(pq.getContent());
             if (pj && pj.success) printed = roles; } catch (x) {} }
           var fin = bnxQrReqSet_(qrs, { reqId: oq.REQ_ID, status: 'CONFIRMED', orderNo: ono });
@@ -6022,6 +6041,8 @@ function bnxGuestOrder_(p) {
     if (!menu && typeof bnxPublicMenu_ === 'function') { var raw = bnxPublicMenu_(cid); menu = raw.data || raw; }
     if (!menu || !Array.isArray(menu.food) || !Array.isArray(menu.bar)) throw new Error('Invalid menu shape');
   } catch (e) { return {success:false,error:'Live menu unavailable — please refresh'}; }
+  var cfgRow=(Array.isArray(menu.events)?menu.events:[]).find(function(e){return /^BNXCFG:/.test(String(e.description||''));});
+  if(cfgRow){try{var cfg=JSON.parse(String(cfgRow.description).slice(7));if(cfg.ord===0||cfg.ord===false||cfg.ord==='0')return {success:false,error:'Guest ordering is disabled by the restaurant'};}catch(e){return {success:false,error:'Guest ordering configuration unavailable'};}}
   var M = Object.create(null), bar = Object.create(null);
   function key(v){return String(v == null ? '' : v).trim().toUpperCase();}
   function add(i,isBar){
@@ -6063,10 +6084,12 @@ function bnxGuestOrder_(p) {
     orderSource: 'CUSTOMER', ORDER_SOURCE: 'CUSTOMER', orderType: p.tableId ? 'DINEIN' : 'TAKEAWAY', customerName: String(p.customerName || 'Guest').slice(0, 60), CUSTOMER_NAME: String(p.customerName || 'Guest').slice(0, 60),
     mobileNo: mob, customerMobile: mob, CUSTOMER_MOBILE: mob, scanKey: String(p.scanKey || '').slice(0, 80), notes: String(p.notes || '').slice(0, 300), items: items,
     redeemedPoints: 0, redeemedDiscount: 0, subTotal: Math.round(total * 100) / 100, taxAmount: Math.round(taxT * 100) / 100, billAmount: Math.round((total + taxT)) , notifyOptIn: !!p.notifyOptIn,
-    orderDate: bd, businessDate: bd, BUSINESS_DATE: bd, orderTime: Utilities.formatDate(new Date(), 'Asia/Kolkata', 'HH:mm'), clientId: cid };
+    orderDate: Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyy-MM-dd'), businessDate: bd, BUSINESS_DATE: bd, orderTime: Utilities.formatDate(new Date(), 'Asia/Kolkata', 'HH:mm'), clientId: cid };
   if (p.__queue !== false) return bnxQrReqAdd_(cid, clean, function () { C.put(k1, String(n1 + 1), 3600); C.put(k2, String(n2 + 1), 3600); });   /* 2026-11-27: steward confirms first */
   var session = { CLIENT_ID: cid, USER_ID: 'QR_GUEST', LOCATION_ID: '', locationId: '', FULL_NAME: 'QR Guest', ROLE: 'GUEST', USERNAME: 'QR_GUEST' };
+  clean.locationId = BNX529_location_(cid, clean.tableId, '');
   var r = bnxSaveOrder(session, clean);
+  if (r && r.success === true && !BNX529_verify_(cid, String(r.transactionId || (r.data && r.data.ORDER_ID) || ''), items.length)) return {success:false,error:'Order items not verified; contact staff'};
   if (r && r.success !== false) {
     C.put(k1, String(n1 + 1), 3600); C.put(k2, String(n2 + 1), 3600);
     try { C.put('gordreq_' + cid + '_' + clean.requestId, JSON.stringify(r).slice(0, 90000), 1800); } catch (e) {}
@@ -6087,7 +6110,9 @@ function bnxQzKey_() { var k = PropertiesService.getScriptProperties().getProper
 function bnxQzTrust2_(s, p) {
   if (!s || !s.CLIENT_ID) return { success: false, error: 'Login required' };
   var k = bnxQzKey_(); if (!k) return { success: true, data: { signing: false, reason: 'BNX_QZ_PRIVATE_KEY not set (run RUN_QZ_TrustSetup once)' } };
-  return { success: true, data: { signing: true, certificate: PropertiesService.getScriptProperties().getProperty('BNX_QZ_CERT') || '', algo: 'SHA256' } };
+  var cert = PropertiesService.getScriptProperties().getProperty('BNX_QZ_CERT') || '';
+  if (!/-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----/.test(cert)) return { success: true, data: { signing: false, reason: 'BNX_QZ_CERT missing or invalid PEM' } };
+  return { success: true, data: { signing: true, certificate: cert, algo: 'SHA256' } };
 }
 function bnxQzSign2_(s, p) {
   if (!s || !s.CLIENT_ID) return { success: false, error: 'Login required' };
@@ -6343,15 +6368,19 @@ function bnxQrqSheet_(cid) {
 }
 function bnxQrReqAdd_(cid, clean, count) {
   var C = CacheService.getScriptCache(), rk = 'qrqrid_' + cid + '_' + clean.requestId, dup = C.get(rk); if (dup) return JSON.parse(dup);
-  var id = 'QR' + Utilities.formatDate(new Date(), 'Asia/Kolkata', 'ddHHmmss') + Math.floor(Math.random() * 90 + 10), now = new Date();
+  var id = 'QR' + Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,cid+'|'+clean.requestId).map(function(b){return ('0'+(b&255).toString(16)).slice(-2);}).join('').slice(0,24), now = new Date();
   var items = clean.items.map(function (i) { return { id: i.ITEM_ID || i.itemId || i.id, name: i.ITEM_NAME || i.itemName || i.name, qty: Number(i.QUANTITY || i.qty) || 1, price: Number(i.RATE || i.rate || i.price) || 0, groupType: i.GROUP_TYPE || i.groupType || '', taxRate: Number(i.taxRate) || 0 }; });
   var lock = LockService.getScriptLock(); if (!lock.tryLock(8000)) return { success: false, error: 'Busy — please tap Place order again' };
-  try { bnxQrqSheet_(cid).appendRow([id, cid, now, clean.businessDate, clean.tableId, clean.orderType, clean.customerName, clean.mobileNo, clean.notes, JSON.stringify(items), clean.billAmount, 'PENDING', '', '', now, '']); }
+  try { var sh=bnxQrqSheet_(cid), last=sh.getLastRow();
+    var hit=last>1?sh.getRange(2,1,last-1,1).createTextFinder(id).matchEntireCell(true).findNext():null;
+    if(hit){var old=sh.getRange(hit.getRow(),1,1,16).getValues()[0];return {success:true,queued:true,reqId:id,orderNo:old[13]||id,status:old[11],billAmount:old[10],replayed:true};}
+    sh.appendRow([id, cid, now, clean.businessDate, clean.tableId, clean.orderType, clean.customerName, clean.mobileNo, clean.notes, JSON.stringify(items), clean.billAmount, 'PENDING', '', '', now, '']);
+  }
   finally { lock.releaseLock(); }
   try { count(); } catch (e) {}
   var r = { success: true, queued: true, reqId: id, orderNo: id, status: 'PENDING', billAmount: clean.billAmount, subTotal: clean.subTotal, taxAmount: clean.taxAmount, message: 'Sent to your steward — they will confirm in a moment' };
   try { bnxWaaQrHook_(cid, 'QRREQ', { REQ_ID: id, CUSTOMER_MOBILE: clean.mobileNo, CUSTOMER_NAME: clean.customerName, TABLE_ID: clean.tableId, TOTAL: clean.billAmount, ITEMS_JSON: JSON.stringify(items) }); } catch (e) {}
-  try { C.put(rk, JSON.stringify(r), 1800); C.put('qrqst_' + id, 'PENDING', 21600); C.put('qrqv_' + cid, String(Date.now()), 21600); } catch (e) {}
+  try { C.put(rk, JSON.stringify(r), 1800); C.put('qrqst_' + cid + '_' + id, 'PENDING', 21600); C.put('qrqv_' + cid, String(Date.now()), 21600); } catch (e) {}
   return r;
 }
 function bnxQrqRows_(cid, days) {
@@ -6361,14 +6390,14 @@ function bnxQrqRows_(cid, days) {
 }
 function bnxQrReqStatus_(p) {
   var cid = String(p.clientId || '').toUpperCase(), id = String(p.reqId || '').replace(/[^\w-]/g, ''); if (!id || !cid) return { success: false, error: 'Missing order id' };
-  var C = CacheService.getScriptCache(), st = C.get('qrqst_' + id); if (st && st !== 'PENDING') { var x = st.split('|'); return { success: true, reqId: id, status: x[0], orderNo: x[1] || '', reason: x[2] || '' }; }
+  var C = CacheService.getScriptCache(), st = C.get('qrqst_' + cid + '_' + id); if (st && st !== 'PENDING') { var x = st.split('|'); return { success: true, reqId: id, status: x[0], orderNo: x[1] || '', reason: x[2] || '' }; }
   if (st === 'PENDING') return { success: true, reqId: id, status: 'PENDING' };
   var o = bnxQrqRows_(cid, 2).rows.filter(function (r) { return r.REQ_ID === id; })[0]; if (!o) return { success: false, error: 'Order not found' };
   return { success: true, reqId: id, status: o.STATUS, orderNo: o.ORDER_NO || '', reason: o.REASON || '' };
 }
 function bnxQrReqList_(s, p) {
   var cid = String(s.CLIENT_ID).toUpperCase(), C = CacheService.getScriptCache(), v = C.get('qrqv_' + cid) || '0';
-  if (p.since && String(p.since) === v) return { success: true, data: { v: v, unchanged: true } };
+  if (v !== '0' && p.since && String(p.since) === v) return { success: true, data: { v: v, unchanged: true } };
   var rows = bnxQrqRows_(cid, 1).rows.filter(function (r) { return p.all ? true : r.STATUS === 'PENDING'; }).map(function (r) {
     var it = []; try { it = JSON.parse(r.ITEMS_JSON || '[]'); } catch (e) {}
     return { reqId: r.REQ_ID, at: r.CREATED_AT instanceof Date ? r.CREATED_AT.toISOString() : String(r.CREATED_AT), table: String(r.TABLE_ID || ''), type: r.ORDER_TYPE, name: r.CUSTOMER_NAME, mobile: String(r.CUSTOMER_MOBILE || '').replace(/^(\d{2})\d{5}(\d{3})$/, '$1•••••$2'), notes: r.NOTES, items: it, total: Number(r.TOTAL) || 0, sub: it.reduce(function (a, i) { return a + (Number(i.qty) || 0) * (Number(i.price) || 0); }, 0), tax: it.reduce(function (a, i) { return a + Math.round((Number(i.qty) || 0) * (Number(i.price) || 0) * (Number(i.taxRate) || 0) * 100) / 100; }, 0), status: r.STATUS, steward: r.STEWARD, orderNo: r.ORDER_NO };
@@ -6382,14 +6411,14 @@ function bnxQrReqSet_(s, p) {
   var after = null, res;
   try {
     var R = bnxQrqRows_(cid, 2), o = R.rows.filter(function (r) { return r.REQ_ID === id; })[0]; if (!o) return { success: false, error: 'Order not found' };
-    if (o.STATUS !== 'PENDING' && o.STATUS !== 'ACCEPTED') return { success: false, error: 'Already ' + o.STATUS + (o.STEWARD ? ' by ' + o.STEWARD : ''), status: o.STATUS };
+    if (o.STATUS !== 'PENDING' && !(o.STATUS === 'APPROVING' && st === 'CONFIRMED' && p.orderNo)) return { success: false, error: 'Already ' + o.STATUS + (o.STEWARD ? ' by ' + o.STEWARD : ''), status: o.STATUS };
     if (o.STATUS === 'ACCEPTED' && st === 'ACCEPTED' && o.STEWARD && o.STEWARD !== String(s.FULL_NAME || s.USERNAME || s.USER_ID)) return { success: false, error: 'Already taken by ' + o.STEWARD };
     var who = String(s.FULL_NAME || s.USERNAME || s.USER_ID || ''), c = function (h) { return BNX_QRQ_HEAD_.indexOf(h) + 1; };
     R.sh.getRange(o._row, c('STATUS')).setValue(st); R.sh.getRange(o._row, c('STEWARD')).setValue(who); R.sh.getRange(o._row, c('UPDATED_AT')).setValue(new Date());
     if (p.orderNo) R.sh.getRange(o._row, c('ORDER_NO')).setValue(String(p.orderNo).slice(0, 60));
     if (p.reason) R.sh.getRange(o._row, c('REASON')).setValue(String(p.reason).slice(0, 200));
-    var C = CacheService.getScriptCache(); C.put('qrqst_' + id, st === 'ACCEPTED' ? 'PENDING' : st + '|' + String(p.orderNo || '') + '|' + String(p.reason || '').slice(0, 100), 21600); C.put('qrqv_' + cid, String(Date.now()), 21600);
-    if (st === 'ACCEPTED') C.put('qrqst_' + id, 'ACCEPTED|', 21600);
+    var C = CacheService.getScriptCache(); C.put('qrqst_' + cid + '_' + id, st === 'ACCEPTED' ? 'PENDING' : st + '|' + String(p.orderNo || '') + '|' + String(p.reason || '').slice(0, 100), 21600); C.put('qrqv_' + cid, String(Date.now()), 21600);
+    if (st === 'ACCEPTED') C.put('qrqst_' + cid + '_' + id, 'ACCEPTED|', 21600);
     o.STEWARD = who; o.STATUS = st;
     after = function () { try { if (st === 'CONFIRMED' || st === 'ACCEPTED') bnxWaaQrHook_(cid, 'ORDER', o, p.orderNo); else if (st === 'REJECTED') bnxWaaQrHook_(cid, 'QRREJ', o, '', p.reason); } catch (e) {} };
     res = { success: true, reqId: id, status: st };
@@ -6441,7 +6470,7 @@ function bnxWaaQrHook_(cid, kind, o, orderNo, reason) {
   var mob = bnxWaaMob_(o.CUSTOMER_MOBILE); if (!mob) return;
   var it = []; try { it = JSON.parse(o.ITEMS_JSON || '[]'); } catch (e) {}
   return bnxWaaQueue_({ k: kind, cid: cid, mob: mob, name: String(o.CUSTOMER_NAME || '').replace(/^Guest$/i, '').slice(0, 60), ref: String(orderNo || o.REQ_ID), dedupe: kind === 'ORDER' ? 'QR' + o.REQ_ID : '', total: Number(o.TOTAL) || 0,
-    table: String(o.TABLE_ID || ''), steward: String(o.STEWARD || '').slice(0, 40), qr: true, reason: String(reason || '').slice(0, 120), items: it.slice(0, 40).map(function (i) { var q = +i.qty || 0, pr = +i.price || 0; return [String(i.name || '').slice(0, 60), q, pr, q * pr]; }) }, kind !== 'QRREQ');
+    table: String(o.TABLE_ID || ''), steward: String(o.STEWARD || '').slice(0, 40), qr: true, reason: String(reason || '').slice(0, 120), items: it.slice(0, 40).map(function (i) { var q = +i.qty || 0, pr = +i.price || 0; return [String(i.name || '').slice(0, 60), q, pr, q * pr]; }) }, false);
 }
 function bnxWaaSendGuest_(job, cfg, inf, first, list, cta) {
   var hi = first ? 'Hi ' + first + ', ' : '', r, at = inf.name ? ' · ' + inf.name : '';
@@ -6780,4 +6809,21 @@ function bnx522Tables_(cid) {
  var data=rows.filter(function(x){return x[k].trim().toUpperCase()===cid && /^(TRUE|YES|1|ACTIVE)$/i.test(x[a].trim()) && /^[A-Za-z0-9_-]{1,12}$/.test(x[i].trim());}).map(function(x){return {id:x[i].trim(),name:x[n].trim()||x[i].trim(),section:s<0?'':x[s].trim()};});
  var seen={}; data.forEach(function(x){var k=x.id.toUpperCase();if(seen[k])throw Error('duplicate table');seen[k]=1;}); return {success:true,data:data};
  }catch(e){return {success:false,error:'Table master unavailable or invalid'};}
+}
+
+// V529: resolve table location from authoritative master; never guess a branch.
+function BNX529_location_(cid, table, fallback) {
+  if (!table) { if (fallback) return String(fallback); throw new Error('Location required for takeaway'); }
+  var sh=bnxPqDb_(cid,'MASTER').getSheetByName('TABLE_MASTER'), v=sh.getDataRange().getValues(), h=v.shift();
+  var rows=v.filter(function(r){return String(r[h.indexOf('CLIENT_ID')])===cid && String(r[h.indexOf('TABLE_ID')])===String(table) && /^(true|1|yes|active)$/i.test(String(r[h.indexOf('IS_ACTIVE')]));});
+  if(rows.length!==1 || !rows[0][h.indexOf('LOCATION_ID')]) throw new Error('Table location missing or ambiguous');
+  var loc=String(rows[0][h.indexOf('LOCATION_ID')]); if(fallback && String(fallback)!==loc) throw new Error('Table belongs to another location'); return loc;
+}
+function BNX529_verify_(cid,id,n){
+  if(!id || n<1)return null;
+  var order=bnxSavedRecordById_(cid,'ORDER_MASTER','ORDER_ID',id); if(!order || String(order.CLIENT_ID)!==cid || !order.LOCATION_ID)return null;
+  var sh=bnxClientSheet(cid,'ORDER_ITEMS'), h=sh.getRange(1,1,1,sh.getLastColumn()).getValues()[0], col=h.indexOf('ORDER_ID');
+  if(col<0 || sh.getLastRow()<2)return null;
+  var hits=sh.getRange(2,col+1,sh.getLastRow()-1,1).createTextFinder(id).matchEntireCell(true).findAll();
+  return hits.length>=n ? order : null;
 }
