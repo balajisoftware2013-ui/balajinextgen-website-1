@@ -745,29 +745,35 @@ function login(){
   if(!tok)tok=String(u.sessionToken||u.SESSION_TOKEN||'');
   return {cid:cid,tok:tok};
 }
+var pendingLoad=null, ownerKey='', historyReady=false;
 async function call(action,extra){
-  var L=login(); if(!L.cid) return {success:false,error:'Not logged in to the ERP in this browser (no client) — open the ERP dashboard, log in, then come back'};
-  /* 2026-11-26: the ERP's own core deployment first; keep the first real error (a later project's "Unknown action" hid it) */
-  var core=ls('bnx_api_core'),ok=ls('bnx_guestcrm_api_ok'),list=[],first=null,last=null;[ok,/^AKfycb[\w-]{20,}$/.test(core)?core:''].concat(EPS).forEach(function(x){if(x&&list.indexOf(x)<0)list.push(x);});
-  for(var i=0;i<list.length;i++){
-    try{
-      var r=await fetch('https://script.google.com/macros/s/'+list[i]+'/exec',{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},
-        body:JSON.stringify(Object.assign({action:action,clientId:L.cid,sessionToken:L.tok,module:'RESTAURANT'},extra||{}))});
-      last=await r.json();
-      if(last&&last.success&&Array.isArray(last.data)){try{localStorage.setItem('bnx_guestcrm_api_ok',list[i]);}catch(e){}return last;}
-      if(last&&!first&&!/unknown action|not (found|supported)/i.test(String(last.error||last.message||'')))first=last;
-    }catch(e){last={success:false,error:e.message};}
-  }
-  return first||last||{success:false,error:'no server'};
+  var L=login(); if(!L.cid||!L.tok)return {success:false,error:'ERP session missing. Sign in again.'};
+  var core=ls('bnx_api_core'),ok=ls('bnx_guestcrm_api_ok'),list=[];
+  [(/^AKfycb[\w-]{20,}$/.test(core)?core:''),ok,EPS[0]].forEach(function(x){if(x&&list.indexOf(x)<0)list.push(x);});
+  var last={success:false,error:'Server unavailable'};
+  for(var i=0;i<Math.min(list.length,2);i++){
+    var ctl=new AbortController(),tm=setTimeout(function(){ctl.abort();},12000);
+    try{var r=await fetch('https://script.google.com/macros/s/'+list[i]+'/exec',{method:'POST',signal:ctl.signal,headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(Object.assign({action:action,clientId:L.cid,sessionToken:L.tok,module:'RESTAURANT'},extra||{}))});
+      last=await r.json();if(last&&last.success&&Array.isArray(last.data)){try{localStorage.setItem('bnx_guestcrm_api_ok',list[i]);}catch(e){}return last;}
+      if(!/unknown action|not (found|supported)/i.test(String(last.error||last.message||'')))return last;
+    }catch(e){return {success:false,error:e.name==='AbortError'?'Server timeout — click Refresh to retry':e.message};}finally{clearTimeout(tm);}
+  }return last;
 }
 async function load(force){
-  if(G.loaded&&!force&&Date.now()-G.at<60000) return;
-  G.err='';G.loaded=false;paint('Loading guests from the server…');
-  var R=await Promise.all([call('GET_CRM_CUSTOMERS',{max:5000,historyTotals:false}),call('GET_CRM_TRANSACTIONS',{max:20000}),call('GET_CRM_SCANS',{max:20000})]), a=R[0], b=R[1], c=R[2];
-  if(a&&a.success){G.guests=a.data||[];} else {G.guests=[];G.err=(a&&(a.error||a.message))||'GET_CRM_CUSTOMERS failed';}
-  if(b&&b.success){G.txns=b.data||[];} else {G.txns=[];if(!G.err) G.err='Visits log: '+((b&&(b.error||b.message))||'GET_CRM_TRANSACTIONS failed');}
-  G.scans=(c&&c.success&&Array.isArray(c.data))?c.data:[];
-  if(b&&b.historyLimited)G.err=(G.err?G.err+' · ':'')+'History limited: totals cover loaded records only.'; G.loaded=!!(a&&a.success&&b&&b.success);if(G.loaded)G.at=Date.now();render();
+  var L=login(),key=L.cid+'|'+L.tok;
+  if(ownerKey!==key){G.guests=[];G.txns=[];G.scans=[];G.loaded=false;G.at=0;historyReady=false;ownerKey=key;pendingLoad=null;}
+  if(pendingLoad)return pendingLoad;
+  if(G.loaded&&!force&&Date.now()-G.at<60000){render();return;}
+  function current(){var x=login();return ownerKey===key&&x.cid+'|'+x.tok===key;}
+  var task=(async function(){
+    G.err='Refreshing guest list…';render();
+    var a=await call('GET_CRM_CUSTOMERS',{max:5000,historyTotals:false});if(!current())return;
+    if(!a.success){G.err=a.error||'Guest list unavailable';render();return;}
+    G.guests=a.data||[];G.loaded=true;G.at=Date.now();historyReady=false;G.err='Guest list ready. Loading visit and bill totals in background; totals not yet verified.';render();
+    var results=await Promise.all([call('GET_CRM_TRANSACTIONS',{max:20000}),call('GET_CRM_SCANS',{max:20000})]);if(!current())return;
+    var b=results[0],c=results[1];if(b.success)G.txns=b.data||[];if(c.success)G.scans=c.data||[];
+    historyReady=!!(b.success&&c.success);G.err=historyReady?(b.historyLimited?'History limited: totals cover loaded records only.':''):'History incomplete — click Refresh to retry. Previous history may be displayed.';render();
+  })();pendingLoad=task;try{await task;}finally{if(pendingLoad===task)pendingLoad=null;}
 }
 /* ── helpers ── */
 var N=function(v){v=Number(v);return isFinite(v)?v:0;};
@@ -780,6 +786,7 @@ function txnsF(){var f=G.f,q=f.q.toLowerCase();return G.txns.filter(function(t){
   return inP(d)&&(!f.ev||evs(t).indexOf(f.ev)>=0)&&(!f.src||srcOf(t)===f.src)&&(!f.tbl||String(t.TABLE||'')===f.tbl)&&(!q||(t.NAME+' '+t.MOBILE+' '+t.CUSTOMER_ID+' '+(t.EVENT||'')).toLowerCase().indexOf(q)>=0);});}
 /* Guest list and profile use the same loaded transaction history. */
 function guestTotals(g, index, filtered){
+  if(!historyReady)return {count:N(g.TOTAL_ORDERS),spend:N(g.TOTAL_SPEND)};
   var a=index[mob(g)]||{count:0,spend:0};
   return {count:a.count,spend:a.spend};
 }
@@ -820,6 +827,7 @@ function guestHistory(m){
   return out.sort(function(a,b){return b.t.localeCompare(a.t);});
 }
 function showHistory(m){
+  if(!historyReady){toast('History is not ready. Please wait or click Refresh.');return;}
   var g=G.guests.filter(function(x){return mob(x)===m;})[0]||{},h=guestHistory(m),ev={},sp=0,vis=0,days={};
   h.forEach(function(x){if(x.ev)ev[x.ev]=(ev[x.ev]||0)+(x.k==='VISIT'?1:0);if(x.k==='BILL'||x.k==='ORDER')sp+=x.amt;if(x.k==='VISIT'){vis++;var d=day(x.t);if(d)days[d]=1;}});
   var totals=guestTotals(g,guestSpendIndex(G.txns),false);
@@ -967,7 +975,7 @@ document.addEventListener('click',function(e){
 var rail=document.getElementById('rail');
 if(rail&&!rail.querySelector('[data-v="guests"]')){var a=document.createElement('a');a.href='#guests';a.dataset.v='guests';a.textContent='Guest CRM (QR)';var an=rail.querySelector('[data-v="analytics"]');rail.insertBefore(a,an||null);}
 var _show=window.showView||showView;
-window.showView=showView=function(v){ _show(v); if(v==='guests'){ document.getElementById('v-dash').classList.remove('on'); document.getElementById('v-mod').classList.add('on'); if(G.loaded) render(); else load(); } };
+window.showView=showView=function(v){ _show(v); if(v==='guests'){ document.getElementById('v-dash').classList.remove('on'); document.getElementById('v-mod').classList.add('on'); load(); } };
 if(window.__crmStartHash==='guests'||location.hash==='#guests') setTimeout(function(){ showView('guests'); },0);
 window.bnxGuestCrm={load:load,render:render,state:G};
 })();
