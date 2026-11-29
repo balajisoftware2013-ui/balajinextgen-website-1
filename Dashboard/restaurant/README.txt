@@ -1,0 +1,1 @@
+V547: Four food pages re-typeset from supplied food PDF. Original bar/cocktail pages retained; four premium bar pages rendered from supplied bar PDF. Food dietary icons and original photographs are not reproduced; verify food text, prices and hotspot alignment before publishing. Existing QR routes unchanged. Copy menu-book.html and assets into site root. No backend change.
