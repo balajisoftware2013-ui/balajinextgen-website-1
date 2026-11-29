@@ -72,7 +72,7 @@
  *   waThanksDelayMin, upiId, upiName. Optional Script property META_WA_THANKS_TEMPLATE (24-h window closed): body {{1}} = first
  *   name, one URL button whose dynamic suffix {{1}} = token (button URL in Meta = <site>/restaurant-landing.html?wt={{1}}).
  */
-var BNX_GG_BUILD = '2026-11-29-wa-control-v523';   /* routed by Code.gs (any file order) · relay www.balajinextgen.in/wa-webhook */
+var BNX_GG_BUILD = '2026-11-29-wa-control-v524';   /* routed by Code.gs (any file order) · relay www.balajinextgen.in/wa-webhook */
 
 /* ─────────────────────────── tab layouts ─────────────────────────── */
 var GG_FB_TAB = 'GUEST_FEEDBACK';
@@ -351,6 +351,14 @@ function bnxWaHandle_(body, log) {
         try {
           var mapped523=String(P.getProperty('WA_CLIENT_'+phoneId)||'').trim().toUpperCase();
           if(!/^CL[0-9]{5}$/.test(mapped523)||String(bnxGgProp_('META_WA_PHONE_ID',mapped523)||'').trim()!==String(phoneId)||!/^91[6-9]\d{9}$/.test(String(m.from))){ent.result='REJECTED — sender or phone mapping invalid';log.push(ent);return;}
+          // V535: reconstruct legacy routing internally, only after verified phone mapping.
+          if(!/#CI-/i.test(text)){
+            var natural535=String(text).trim();
+            var table535=/^Hello! Please send me the menu\.\s*Table: ([A-Za-z0-9]{1,12})$/i.exec(natural535);
+            if(table535) text='Hello! Please send me the menu\n#CI-'+mapped523+'-T'+table535[1];
+            else if(/^Hello! Please send me the menu\.$/i.test(natural535)) text='Hello! Please send me the menu\n#CI-'+mapped523+'-M';
+            else if(/^Hello! Please check me in\.$/i.test(natural535)) text='Hello! Please check me in\n#CI-'+mapped523+'-C';
+          }
           var q523=bnxGgQrFirst_(text);
           if(q523 && q523.clientId!==mapped523){ent.result='REJECTED — client mismatch';log.push(ent);return;}
           if(q523 && q523.tableId){
@@ -1703,6 +1711,7 @@ function bnx523ResolveTable_(cid,value){
 function bnx523Text_(cid,from,text){return bnxGgWaSend_(cid,String(from).slice(2),{type:'text',text:{body:text}});}
 function bnx523Command_(cid,from,text,name){
  var c=String(text||'').trim().toUpperCase().replace(/[!?]+$/,'');
+ if(/^(LEDGER|STATEMENT|BALANCE|DUE|LAST PAYMENT)$/.test(c))return bnx524LedgerCommand_(cid,from,c);
  if(!/^(HI|HELLO|HEY|MENU|ORDER|TABLE|PAYMENT|PAY|LAST BILL|MY BILL|EVENTS|BOOK TABLE|HELP)$/.test(c))return null;
  var cfg=bnxGgCfg_(cid), site=bnxGgSite_(cid), mobile=String(from).slice(2), r, suffix='?client='+encodeURIComponent(cid);
  if(c==='MENU'&&cfg.waAutoMenu)r=bnxGgQrReplyV2_({clientId:cid,menuOnly:true},mobile,name,0);
@@ -1712,8 +1721,36 @@ function bnx523Command_(cid,from,text,name){
  else if(c==='ORDER')msg=site?'Scan your table QR to order, or open '+site+'customer-order.html'+suffix+'&order=1':'Please ask staff for the ordering link.';
  else if(c==='EVENTS'||c==='BOOK TABLE')msg=site?'Visit '+site+'restaurant-landing.html'+suffix+(c==='EVENTS'?'#events':'')+' for available options.':'Please contact restaurant staff.';
  else if(c==='MENU')msg='Please ask staff for the current menu.';
- else if(c==='HELP'||cfg.waGreeting)msg='Welcome! Reply MENU, ORDER, TABLE, PAYMENT, LAST BILL, EVENTS, BOOK TABLE or HELP.';
+ else if(c==='HELP'||cfg.waGreeting)msg='Welcome! Reply MENU, ORDER, TABLE, PAYMENT, LAST BILL, EVENTS, BOOK TABLE, LEDGER, BALANCE, DUE, LAST PAYMENT or HELP.';
  else return {command:c,sent:false,error:'Greeting disabled'};
  r=bnx523Text_(cid,from,msg);}
  r.command=c;return r;
+}
+
+/* V524: read-only account summary, explicit staff authorization per customer. */
+function bnx524LedgerCommand_(cid,from,c){
+ var msg='For your security, please ask staff to enable WhatsApp account statements for your registered number.';
+ try {
+  if(!/^CL[0-9]{5}$/.test(cid)||!/^91[6-9]\d{9}$/.test(String(from)))throw Error('identity');
+  function rows(sheet){var v=bnxClientSheet(cid,sheet).getDataRange().getValues(), h=v.shift();return v.map(function(a){return bnxRowToObject(a,h);}).filter(function(r){return String(r.CLIENT_ID)===cid;});}
+  function phone(v){var n=String(v||'').replace(/[^0-9]/g,'');return /^91[6-9]\d{9}$/.test(n)?n:/^[6-9]\d{9}$/.test(n)?'91'+n:'';}
+  function money(v){if(v===''||v==null)throw Error('missing amount');var n=Number(String(v).replace(/[,₹\s]/g,''));if(!isFinite(n))throw Error('invalid amount');return n;}
+  function fmt(n){return '₹'+n.toFixed(2);}
+  var all=rows('CUSTOMER_MASTER'), matches=all.filter(function(r){return phone(r.PHONE)===String(from);});
+  if(matches.length!==1)throw Error('ambiguous phone');
+  var a=matches[0], id=String(a.CUSTOMER_ID||'');
+  if(!id||all.filter(function(r){return String(r.CUSTOMER_ID)===id;}).length!==1||!/^active$/i.test(String(a.STATUS)))throw Error('invalid account');
+  if(PropertiesService.getScriptProperties().getProperty('WA_LEDGER_ALLOW_'+cid+'_'+id)!==String(from))throw Error('not authorized');
+  var d=rows('CUSTOMER_DUES').filter(function(r){return String(r.CUSTOMER_ID)===id;});
+  if(d.length!==1)throw Error('balance unavailable');
+  var bal=money(d[0].CURRENT_BALANCE);
+  msg='Customer account summary\n'+String(a.CUSTOMER_NAME||'')+'\nRecorded balance: '+fmt(bal)+'\nOutstanding: '+fmt(Math.max(0,bal));
+  if(c==='LEDGER'||c==='STATEMENT'||c==='LAST PAYMENT'){
+   var rr=rows('DUES_RECEIPT').filter(function(r){return String(r.CUSTOMER_ID)===id&&!/VOID|CANCEL|REVERSE|DELETE/i.test(String(r.STATUS||''));});
+   rr=rr.map(function(r){var dt=new Date(r.RECEIPT_DATE);if(!isFinite(dt.getTime()))throw Error('invalid receipt date');return {date:dt,amount:money(r.AMOUNT)};}).sort(function(x,y){return y.date-x.date;});
+   msg+='\n\nRecent recorded due receipts:';rr.slice(0,c==='LAST PAYMENT'?1:5).forEach(function(r){msg+='\n'+Utilities.formatDate(r.date,'Asia/Kolkata','dd/MM/yyyy')+'  '+fmt(r.amount);});if(!rr.length)msg+=' None found';
+  }
+  msg+='\n\nAccount summary only; ask staff for the reconciled full ledger.\nPowered by Balaji NextGen';
+ }catch(e){msg='Account statement unavailable. Please ask staff to verify your registered number and account records.';}
+ var out=bnx523Text_(cid,from,msg);out.command=c;return out;
 }
