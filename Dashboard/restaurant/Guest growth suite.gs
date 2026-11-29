@@ -72,7 +72,7 @@
  *   waThanksDelayMin, upiId, upiName. Optional Script property META_WA_THANKS_TEMPLATE (24-h window closed): body {{1}} = first
  *   name, one URL button whose dynamic suffix {{1}} = token (button URL in Meta = <site>/restaurant-landing.html?wt={{1}}).
  */
-var BNX_GG_BUILD = '2026-11-29-wa-menu-v542';   /* routed by Code.gs (any file order) · relay www.balajinextgen.in/wa-webhook */
+var BNX_GG_BUILD = '2026-11-29-wa-menu-v576';   /* routed by Code.gs (any file order) · relay www.balajinextgen.in/wa-webhook */
 
 /* ─────────────────────────── tab layouts ─────────────────────────── */
 var GG_FB_TAB = 'GUEST_FEEDBACK';
@@ -353,8 +353,8 @@ function bnxWaHandle_(body, log) {
           if(!/^CL[0-9]{5}$/.test(mapped523)||String(bnxGgProp_('META_WA_PHONE_ID',mapped523)||'').trim()!==String(phoneId)||!/^91[6-9]\d{9}$/.test(String(m.from))){ent.result='REJECTED — sender or phone mapping invalid';log.push(ent);return;}
           // V535: reconstruct legacy routing internally, only after verified phone mapping.
           if(!/#CI-/i.test(text)){
-            var natural535=String(text).trim();
-            var clean551=/^Hello! Please send me the menu\.(?:\r?\nTable: ([A-Za-z0-9]{1,12}))?(?:\r?\nParty: ([^\r\n]{1,100}))?(?:\r?\nEvent: ([^\r\n]{1,100}))?$/i.exec(natural535);
+            var natural535=String(text).replace(/\r\n/g,"\n").split("\n").map(function(x){return x.trim();}).join("\n").trim();
+            var clean551=/^Hello! Please send me the menu[.!]?(?:\r?\nTable: ([A-Za-z0-9]{1,12}))?(?:\r?\nParty: ([^\r\n]{1,100}))?(?:\r?\nEvent: ([^\r\n]{1,100}))?$/i.exec(natural535);
             if(clean551){
               var label551=function(v){return String(v||'').trim().replace(/\s+/g,'_').replace(/[^A-Za-z0-9_]/g,'').slice(0,30);};
               var party551=label551(clean551[2]), event551=label551(clean551[3]);
@@ -784,7 +784,9 @@ function bnxGgMenuReply_(cid, mobile, name, q) {
   var first = bnxGgFirst_(name);
   var body = (first ? 'Hi ' + first + '! ' : '') + (cfg.waCheckinText || 'You have checked in, and we are glad to have you here.')
     + (q.tableId ? '\n\nTable ' + q.tableId : '') + (eventLabel ? '\nEvent: '+eventLabel : '') + (cfg.waOrder ? '\nOrder from your phone and pay by UPI — no waiting.' : '') + (br.name ? '\n\n' + br.name.toUpperCase() : '') + (cfg.waMenuBook ? '\nMenu book: '+site+'menu-book.html?c='+encodeURIComponent(cid)+'&table='+encodeURIComponent(q.tableId) : '');
-  return bnxGgCta_(cid, mobile, br.logo, body, 'Powered by Balaji NextGen', cfg.waOrder ? 'View menu & order' : (cfg.waMenuBtn || 'Explore our menu'), url);
+  var result=bnxGgCta_(cid, mobile, br.logo, body, 'Powered by Balaji NextGen', cfg.waOrder ? 'View menu & order' : (cfg.waMenuBtn || 'Explore our menu'), url);
+  if(!result.sent) result=bnxGgWaSend_(cid,mobile,{type:'text',text:{body:body+'\n\nMenu: '+url}});
+  return result;
 }
 /* "I have paid" from the QR menu → GUEST_PAYMENTS (CLAIMED). Staff confirm against the bank app in Growth Hub › Payments. */
 function bnxGgPayClaim_(p) {
