@@ -471,6 +471,7 @@ function bnxGgSendTemplate_(cid, mobile, tpl, lang, params, headerImage) {
     { method: 'post', contentType: 'application/json', muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + token }, payload: JSON.stringify(body) });
   var j = {}; try { j = JSON.parse(res.getContentText()); } catch (e) {}
   if (!(j.messages && j.messages.length)) { var er = new Error((j.error && (j.error.error_user_msg || j.error.message)) || ('Meta HTTP ' + res.getResponseCode())); er.code = j.error && j.error.code; throw er; }
+  bnx583OutLog_(cid,mobile,body,{sent:true,id:j.messages[0].id});
   return 'OK ' + j.messages[0].id;
 }
 /* confirmation to a guest who booked on the web (no 24 h window → needs an approved template). Never throws. */
@@ -507,6 +508,7 @@ function waSend_(p) {
     var j = {}; try { j = JSON.parse(r.getContentText()); } catch (e) {}
     if (j.messages && j.messages.length) {
       if (/feedback/i.test(String(p.kind || ''))) CacheService.getScriptCache().put('ggfb_' + to.slice(-10), cid, 21600);   /* the guest's "1-5" reply is saved */
+      bnx583OutLog_(cid,to.slice(-10),body,{sent:true,id:j.messages[0].id});
       return { success: true, id: j.messages[0].id };
     }
     return { success: false, error: (j.error && j.error.message) || ('Meta HTTP ' + r.getResponseCode()), code: j.error && j.error.code };
@@ -766,7 +768,7 @@ function bnxGgWaSend_(cid, mobile, msg) {
   var res = UrlFetchApp.fetch('https://graph.facebook.com/' + (pr('META_WA_VERSION') || 'v20.0') + '/' + pid + '/messages',
     { method: 'post', contentType: 'application/json', muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + token }, payload: JSON.stringify(msg) });
   var j = {}; try { j = JSON.parse(res.getContentText()); } catch (e) {}
-  if (j.messages && j.messages.length) return { sent: true, id: j.messages[0].id };
+  if (j.messages && j.messages.length) { var out583={sent:true,id:j.messages[0].id}; bnx583OutLog_(cid,mobile,msg,out583); return out583; }
   return { sent: false, error: String((j.error && (j.error.error_data && j.error.error_data.details || j.error.error_user_msg || j.error.message)) || ('Meta HTTP ' + res.getResponseCode())).slice(0, 300), code: j.error && j.error.code };
 }
 /* text + one link button (+ logo header). A logo WhatsApp cannot fetch → sent again without it. */
@@ -1809,4 +1811,26 @@ function RUN_V580_Publish_DILNAWAZ_CL00010(){
 function RUN_V580_Menu_Enable_CL00010(){
  var cid='CL00010'; bnxGgCfgSave_(cid,{waAutoMenu:true,waMenuBook:true,waQrWelcome:true,waTodayEvents:true,waUpcomingEvents:true});
  bnxGgClearLanding_(cid); RUN_BNX_WA_ReplyAudit_CL00010();
+}
+
+
+/* V583: record outbound content without guest bearer links or API credentials. */
+function bnx583OutLog_(cid, mobile, msg, result) {
+  try {
+    if (!/^CL\d{5}$/.test(String(cid)) || !/^\d{10}$/.test(String(mobile))) return;
+    var type=String(msg.type||'text'), v=msg[type]||{}, parts=[];
+    if(type==='interactive'){parts.push(v.body&&v.body.text||''); var a=v.action&&v.action.parameters||{}; if(a.url)parts.push((a.display_text||'Open link')+': '+a.url);}
+    else if(type==='template'){parts.push('[Template: '+String(v.name||'')+']'); (v.components||[]).forEach(function(c){(c.parameters||[]).forEach(function(p){if(p.type==='text')parts.push(p.text);});});}
+    else if(type==='text')parts.push(v.body||'');
+    else parts.push('['+type+'] '+String(v.filename||'')+' '+String(v.caption||''));
+    var text=parts.join('\n').replace(/([?&](?:wt|token|guestToken|sessionToken|challenge)=)[^&#\s]+/gi,'$1[redacted]');
+    // Do not retain verification messages or potentially authenticated URLs.
+    if(/verification|verify|one.time|otp/i.test(text))text='[Verification message — content hidden]';
+    text=text.replace(/https?:\/\/[^\s]+/gi,function(u){return /\[redacted\]/.test(u)?u.split('?')[0]+' [private link hidden]':u;});
+    var sh=bnxPqDb_(cid,'TRANSACTION').getSheetByName('WA_INBOX_LOG');
+    if(!sh){var db=bnxPqDb_(cid,'TRANSACTION'); try{sh=db.insertSheet('WA_INBOX_LOG');sh.appendRow(['AT','MOBILE','DIR','TEXT','BY','MSG_ID','STATUS','ERROR','KIND']);}catch(e){sh=db.getSheetByName('WA_INBOX_LOG');}}
+    if(!sh)return;
+    sh.appendRow([new Date(),String(mobile),'OUT',"'"+text.slice(0,4000),'Auto',String(result.id||''),result.sent?'SENT':'FAILED',String(result.error||'').slice(0,300),'AUTO']);
+    CacheService.getScriptCache().remove('wai_list_'+cid);
+  }catch(e){Logger.log('V583 outbound log failed: '+e.message);}
 }

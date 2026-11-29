@@ -13,7 +13,7 @@
        doGet : BNX_WHOAMI · PUBLIC_MENU · GUEST_CHECKIN here, everything else to the older doGet.
    Replaces the old zz_store-router.gs AND Store voucher fast.gs (both merged below — delete those two files).
    Check after deploy: open  <exec URL>?action=BNX_WHOAMI  → must show build GS-2026.11.19-v22 and coreRouter:true.  */
-var BNX_FINAL_BUILD = 'GS-2026.11.29-v553-guest-approval';
+var BNX_FINAL_BUILD = 'GS-2026.11.29-v579-crm';
 
 function bnxGetGrnRegisterFast_(session) {
   var cid = session.CLIENT_ID, items = {}, sup = {}, hdr = {};
@@ -742,7 +742,7 @@ function bnxVoucherFastSelfTest() {
   ACT.WA_INBOX = function (s, p) { return bnxWaInbox_(s, p || {}); };
   FN.WA_INBOX = 'bnxWaInbox_';
   ACT.GET_CRM_TRANSACTIONS = function(s,p){ return bnxGuestTotalsHistory50_(s,p||{}); };
-  (function(base){ ACT.GET_CRM_CUSTOMERS=function(s,p){var r=base(s,p); if(!r.success)return r; var hist=bnxGuestTotalsHistory50_(s,{max:20000}); if(!hist.success)return hist; var totals={}; hist.data.forEach(function(t){if(!/^(ORDER|BILL)$/.test(String(t.TYPE).toUpperCase()))return; var m=bnxGuestMobile50_(t);if(!m)return;var a=totals[m]||(totals[m]={n:0,v:0});a.n++;a.v+=Number(t.AMOUNT)||0;});r.data.forEach(function(g){var a=totals[bnxGuestMobile50_(g)];if(a){g.TOTAL_ORDERS=a.n;g.TOTAL_SPEND=Math.round(a.v*100)/100;}});r.historyLimited=hist.historyLimited;return r;};})(ACT.GET_CRM_CUSTOMERS);
+  (function(base){ ACT.GET_CRM_CUSTOMERS=function(s,p){var r=base(s,p); if(!r.success||p&&p.historyTotals===false)return r; var hist=bnxGuestTotalsHistory50_(s,{max:20000}); if(!hist.success)return hist; var totals={}; hist.data.forEach(function(t){if(!/^(ORDER|BILL)$/.test(String(t.TYPE).toUpperCase()))return; var m=bnxGuestMobile50_(t);if(!m)return;var a=totals[m]||(totals[m]={n:0,v:0});a.n++;a.v+=Number(t.AMOUNT)||0;});r.data.forEach(function(g){var a=totals[bnxGuestMobile50_(g)];if(a){g.TOTAL_ORDERS=a.n;g.TOTAL_SPEND=Math.round(a.v*100)/100;}});r.historyLimited=hist.historyLimited;return r;};})(ACT.GET_CRM_CUSTOMERS);
   FN.MENU_SECTION_PHOTO = 'bnxSecPhotoAction_';
   FN.MENU_SHEET_SYNC = 'bnxMenuSheetSyncAction_';
   FN.QZ_TRUST_GET = 'bnxQzTrust2_';
@@ -6617,6 +6617,10 @@ function bnxWaiLoad_(cid, mobFilter, recentOnly) {
   try { var il = tx.getSheetByName('WA_INBOX_LOG'); if (il && il.getLastRow() > 1) { var v3 = bnxWaiRows506_(il,2,BNX_WAI_H.length,mobFilter,1000,recentOnly);
     v3.forEach(function (r) { var m = bnxWaiM_(r[1]); if (!m || (mobFilter && m !== mobFilter)) return; msgs.push({ t: bnxWaiTs_(r[0]), m: m, d: String(r[2] || 'OUT'), x: String(r[3] || ''), by: String(r[4] || ''), id: String(r[5] || ''), s: String(r[6] || ''), e: String(r[7] || ''), k: String(r[8] || 'TEXT') }); }); } } catch (e) {}
   msgs.forEach(function (o) { if (o.id && st[o.id]) { o.s = st[o.id].s.toUpperCase(); if (st[o.id].e) o.e = st[o.id].e; } });
+  // V583: prefer staff record over automatic copy, and full content over summary.
+  var byId583={}, unique583=[];
+  msgs.forEach(function(o){if(!o.id||o.d!=='OUT'){unique583.push(o);return;} var key=String(o.id).replace(/^OK /,'').replace(/^wa:/,''); var rank=o.by&&o.by!=='Auto'?3:o.k==='AUTO'&&o.x&& !/^(🧾 Invoice|✅ Order confirmed|🎟 Ticket|🎉 Welcome at the door|⏳ Order received|✕ Order not accepted)/.test(o.x)?2:1; if(!byId583[key]||rank>=byId583[key].rank)byId583[key]={o:o,rank:rank};});
+  Object.keys(byId583).forEach(function(k){unique583.push(byId583[k].o);}); msgs=unique583;
   msgs.sort(function (a, b) { return a.t - b.t; });
   return msgs;
 }
