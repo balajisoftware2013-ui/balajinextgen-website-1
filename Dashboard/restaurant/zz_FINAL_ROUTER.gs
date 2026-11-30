@@ -13,7 +13,7 @@
        doGet : BNX_WHOAMI · PUBLIC_MENU · GUEST_CHECKIN here, everything else to the older doGet.
    Replaces the old zz_store-router.gs AND Store voucher fast.gs (both merged below — delete those two files).
    Check after deploy: open  <exec URL>?action=BNX_WHOAMI  → must show build GS-2026.11.19-v22 and coreRouter:true.  */
-var BNX_FINAL_BUILD = 'GS-2026.11.30-v609';
+var BNX_FINAL_BUILD = 'GS-2026.11.30-v613';
 
 function bnxGetGrnRegisterFast_(session) {
   var cid = session.CLIENT_ID, items = {}, sup = {}, hdr = {};
@@ -1039,6 +1039,7 @@ function bnxVoucherFastSelfTest() {
     if(a==='GUEST_CHECKIN' && String(e.parameter.mode||'').toUpperCase()==='EVENTS_FAST') {
       try { return out(bnxGgPublic_(e.parameter)); } catch(err) { return out({success:false,mode:'EVENTS_FAST',error:String(err.message||err)}); }
     }
+    if (a === 'PING') return out({success:true,pong:true,build:BNX_FINAL_BUILD,coreRouter:typeof bnxCoreDoPost_ === 'function'});
     upiPatch();
     try {
       if (a === 'BNX_WHOAMI') return out({ success: true, data: { scriptId: ScriptApp.getScriptId(), build: BNX_FINAL_BUILD, coreRouter: typeof bnxCoreDoPost_ === 'function',
