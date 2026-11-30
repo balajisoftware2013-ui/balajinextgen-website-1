@@ -5713,7 +5713,9 @@ function bnxWaaSend_(job) {
   } else {
     var cap = '🧾 *Invoice ' + job.ref + '*' + (inf.name ? ' · ' + inf.name : '') + '\nTotal *' + bnxWaaRs_(job.total) + '*' + (job.pay ? ' · ' + job.pay : '') + '\n\n' + (first ? 'Thank you, ' + first + '! ' : 'Thank you! ') + 'We hope you enjoyed your meal.' + (inf.menu ? '\nMenu: ' + inf.menu : '');
     cap += '\nMy Account: ' + bnxGpUrl_(cid);
-    if (cfg.pdf) { try { var blob = Utilities.newBlob(bnxWaaInvoiceHtml_(job, inf), 'text/html', 'inv.html').getAs('application/pdf').setName('Invoice-' + String(job.ref).replace(/[^A-Za-z0-9-]/g, '_') + '.pdf'); r = bnxWaaSendDoc_(cid, job.mob, blob, cap); } catch (e) { r = { sent: false, error: 'PDF: ' + e.message }; } }
+    // V610: never send a separately rendered invoice as the POS original.
+    // Until an authoritative POS PDF is available, send confirmation text only.
+    if (cfg.pdf) cap += '\nInvoice PDF available from the restaurant POS.';
     if (!r.sent && !bnxWaaWindowClosed_(r)) r = cta(cap.replace(/\nMenu: .*$/, '') + '\n\n' + list);
     if (bnxWaaWindowClosed_(r) && cfg.billTpl) { via = 'TEMPLATE'; try { var t2 = bnxGgSendTemplate_(cid, job.mob, cfg.billTpl, cfg.lang, [first || 'Guest', inf.name || 'our restaurant', job.ref, Number(job.total).toFixed(2), job.dt || '-']); r = { sent: true, id: t2.slice(3) }; } catch (e2) { r = { sent: false, error: String(e2.message || e2) }; } }
   }
