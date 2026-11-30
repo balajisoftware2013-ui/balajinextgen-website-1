@@ -655,7 +655,7 @@ function bnxGgExpireWrite_(sh, rows) { rows.forEach(function (b) { if (b._expire
 // V545: one public event policy, independent of ticket settings. Dates use IST calendar days.
 function bnxGgEventVisible545_(e,ids,today){
  if(!e || ids.indexOf(String(e.id))<0 || !/^(true|yes|1|active)$/i.test(String(e.active))) return false;
- if(/^(cancelled|canceled|draft|completed|expired)$/i.test(String(e.status||''))) return false;
+ if(/^(cancelled|canceled|draft|private|completed|expired)$/i.test(String(e.status||''))) return false;
  if(typeof bnxQrpIsCfg_==='function' && bnxQrpIsCfg_(e)) return false;
  if(/^BNXCFG:/.test(String(e.description||'')) || /GUEST SCREEN SETTINGS/.test(String(e.title||''))) return false;
  var date=bnxGgDate_(e.date); return !!date && date>=today;
@@ -921,7 +921,7 @@ function bnxGgClearLanding_(cid) { try { CacheService.getScriptCache().remove('g
 /* ═════════════════════════════════════════════════════════════════════════════════════════════════════════
    PUBLIC DISPATCH  (GET ?action=GUEST_CHECKIN&mode=…)  — returns null when the mode is not ours
    ═════════════════════════════════════════════════════════════════════════════════════════════════════════ */
-var GG_PUBLIC_MODES = /^(QR_MENU_ROUTE|WA_STATUS|LANDING|RESV_SLOTS|RESERVE|RESV_STATUS|RESV_CANCEL|TICKET_BOOK|TICKET_STATUS|FEEDBACK|WA_TOKEN|PAY_INFO|PAY_CLAIM)$/;
+var GG_PUBLIC_MODES = /^(QR_MENU_ROUTE|WA_STATUS|EVENTS_FAST|LANDING|RESV_SLOTS|RESERVE|RESV_STATUS|RESV_CANCEL|TICKET_BOOK|TICKET_STATUS|FEEDBACK|WA_TOKEN|PAY_INFO|PAY_CLAIM)$/;
 function bnxGgPublic_(p) {
   p = p || {};
   var mode = String(p.mode || '').toUpperCase();
@@ -940,6 +940,10 @@ function bnxGgPublic_(p) {
         if(mode581==='wa' && qc.waAutoMenu){var ai581=bnxWaApiInfo_(cid); if(ai581.ok)num581=ai581.number;}
         out={success:true,mode:'QR_MENU_ROUTE',destination:mode581,number:num581}; break;
       case 'WA_STATUS': return bnxWaStatus_(p);
+      case 'EVENTS_FAST':
+        var ev605=bnxQrpEvents_(cid,false), ids605=bnxGgPublicEventIds_(cid), day605=bnxGgIst_('yyyy-MM-dd');
+        var safe605=ev605.filter(function(e){return bnxGgEventVisible545_(e,ids605,day605);}).map(function(e){return {id:e.id,title:e.title,date:bnxGgDate_(e.date),posterImg:e.posterImg,posterThumb:e.posterThumb,description:e.description};});
+        out={success:true,mode:'EVENTS_FAST',clientId:cid,events:safe605,pastEvents:bnxGgPastPublicEvents599_(cid)}; break;
       case 'LANDING': out = bnxGgLanding_(cid); break;
       case 'RESV_SLOTS': var d = bnxGgDate_(p.date); var cfg = bnxGgCfg_(cid); var why = bnxGgResvCheck_(cid, cfg, d, '00:00');
         out = { success: true, date: d, closed: why || '', slots: why ? [] : bnxGgSlots_(cid, d, cfg) }; break;

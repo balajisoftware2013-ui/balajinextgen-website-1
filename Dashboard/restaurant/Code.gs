@@ -434,6 +434,7 @@ function bnxEnsureClientDatabasesProvisioned_(clientId) {
       });
       bnxUpdateClientDatabaseRegistry_(row, current, folder.getId());
     }
+    delete bnxV605RouteMemo_[String(clientId).trim()];
     try { CacheService.getScriptCache().remove('clientdbids_v5_' + String(clientId).trim()); } catch (ignore) {}
     try { CacheService.getScriptCache().put(provisionCacheKey, '1', 300); } catch (ignore) {}
     return { success: true, clientId: clientId, provisioned: missing.length > 0, created: created, folderId: folder ? folder.getId() : String(row.FOLDER_ID || ''), databases: current };
@@ -626,7 +627,15 @@ function bnxGetClientScaleStatus_(session, payload) {
   }catch(e){ return {success:false,error:e.message}; }
 }
 
+// V605: reuse successful routing within this execution only.
+var bnxV605RouteMemo_ = Object.create(null);
 function bnxGetClientDbIds_(clientId) {
+  var key=String(clientId||'').trim();
+  if (!key) throw new Error('clientId required');
+  if (!bnxV605RouteMemo_[key]) bnxV605RouteMemo_[key]=bnxV605ResolveDbIds_(clientId);
+  return Object.assign({},bnxV605RouteMemo_[key]);
+}
+function bnxV605ResolveDbIds_(clientId) {
   /*
    * AUTHORITATIVE CLIENT DATABASE ROUTING
    * ------------------------------------
@@ -661,11 +670,7 @@ function bnxGetClientDbIds_(clientId) {
     // instead of allowing a later report call to fail with a vague null error.
     if (!ids.REPORT) throw new Error('REPORT_DB_ID missing for client ' + clientId);
 
-    const names = [['MASTER', ids.MASTER], ['TRANSACTION', ids.TRANSACTION], ['REPORT', ids.REPORT]];
-    names.forEach(function(pair) {
-      const ss = bnxOpenSpreadsheetCached_(pair[1]);
-      if (!ss) throw new Error(pair[0] + '_DB could not be opened for client ' + clientId);
-    });
+    // V593: open only the requested database in bnxClientSheet; failed opens invalidate routing. 
     return ids;
   }
 
@@ -843,6 +848,7 @@ function bnxClientSheet(clientId, sheetName) {
   } catch (openErr) {
     // Clear routing cache so a corrected registry row is picked up
     // immediately on the next call.
+    delete bnxV605RouteMemo_[String(clientId).trim()];
     try { CacheService.getScriptCache().remove('clientdbids_v5_' + clientId); } catch (ignore) {}
     throw new Error(
       'Client database connection failed for ' + clientId +
@@ -3528,7 +3534,7 @@ function bnxGetOrdersCached_(session, payload) {
     let biz = ''; try { biz = bnxBusinessDateKey_(); } catch (e) {}
     const today = biz && biz < cal ? biz : cal;
     if (!from || !to || p.ORDER_ID || p.force === true || p.noCache === true || !(to < today)) return bnxGetOrders(session, p);
-    const key = 'ordreg_v1_' + cid + '_' + bnxOrdGen_(cid) + '_' + bnxBillGen_(cid) + '_' + from + '_' + to + '_' +
+    const key = 'ordreg_v2_' + cid + '_' + bnxOrdGen_(cid) + '_' + bnxBillGen_(cid) + '_' + from + '_' + to + '_' +
       String(p.LOCATION_ID || p.locationId || '') + '_' + (p.SUMMARY_ONLY === true ? 1 : 0);
     const hit = bnxBigCacheGet_(key);
     if (hit) { try { const o = JSON.parse(hit); o.cached = true; return o; } catch (e) {} }
@@ -3591,7 +3597,7 @@ function bnxGetOrders(session, payload) {
         for (let r = 1; r < bv.length; r++) {
           const b = bnxRowToObject(bv[r], bh); const oid = String(b.ORDER_ID || '');
           if (!oid || !ids[oid] || /^(CANCELLED|VOID)$/i.test(String(b.BILL_STATUS || ''))) continue;
-          billByOrder[oid] = { no: b.BILL_NUMBER, total: Number(b.GRAND_TOTAL) || 0, status: b.PAYMENT_STATUS || '', billId: b.BILL_ID };
+          billByOrder[oid] = { no: b.BILL_NUMBER, total: Number(b.GRAND_TOTAL) || 0, status: b.PAYMENT_STATUS || '', billId: b.BILL_ID, customerId: b.CUSTOMER_ID, name: b.CUSTOMER_NAME, phone: b.CUSTOMER_MOBILE || b.MOBILE_NO || b.CUSTOMER_PHONE };
         }
       } catch (e) {}
     }
@@ -3600,11 +3606,19 @@ function bnxGetOrders(session, payload) {
       o.items = itemsByOrderId[oid] || [];
       o.ITEMS_LOADED = p.SUMMARY_ONLY!==true;
       const bl = billByOrder[oid];
-      if (bl) { o.BILL_NUMBER = bl.no; o.BILL_ID = bl.billId; o.PAYMENT_STATUS = bl.status; o.BILL_TOTAL = bl.total; }
+      if (bl) { o.BILL_NUMBER = bl.no; o.BILL_ID = bl.billId; o.PAYMENT_STATUS = bl.status; o.BILL_TOTAL = bl.total; o.CUSTOMER_ID = bl.customerId || o.CUSTOMER_ID; o.CUSTOMER_NAME = bl.name || o.CUSTOMER_NAME; o.MOBILE_NO = bl.phone || o.MOBILE_NO; }
       o.amt = bl ? bl.total : (o.ORDER_AMOUNT != null && o.ORDER_AMOUNT !== '' ? Number(o.ORDER_AMOUNT) :
         o.ORDER_TOTAL != null && o.ORDER_TOTAL !== '' ? Number(o.ORDER_TOTAL) :
         (p.SUMMARY_ONLY===true && !o.items.length) ? null : o.items.reduce(function (sum, it) { return sum + (Number(it.amount) || Number(it.qty) * Number(it.rate) || 0); }, 0));
     });
+    // V577: resolve missing customer fields in one client-scoped lookup.
+    const missing = Object.create(null);
+    orders.forEach(o => { o.MOBILE_NO = o.MOBILE_NO || o.CUSTOMER_MOBILE || o.CUSTOMER_PHONE || ''; if(o.CUSTOMER_ID && (!o.CUSTOMER_NAME || !o.MOBILE_NO)) missing[String(o.CUSTOMER_ID)] = true; });
+    if(Object.keys(missing).length) try {
+      const cv = bnxOp38Ids_(bnxClientSheet(clientId,SHEETS.CUSTOMER_MASTER),'CUSTOMER_ID',missing), ch = cv[0] || [], cm = Object.create(null);
+      cv.slice(1).forEach(row => {const c=bnxRowToObject(row,ch); if(String(c.CLIENT_ID||'')===String(clientId)) cm[String(c.CUSTOMER_ID)]=c;});
+      orders.forEach(o=>{const c=cm[String(o.CUSTOMER_ID||'')];if(c){o.CUSTOMER_NAME=o.CUSTOMER_NAME||c.CUSTOMER_NAME||'';o.MOBILE_NO=o.MOBILE_NO||c.PHONE||c.MOBILE_NO||'';}});
+    } catch(e){console.warn('[V577] customer lookup unavailable: '+e.message);}
     return { success: true, data: orders, count: orders.length, from: from || '', to: to || '' };
   } catch (error) {
     bnxLogError(clientId, `bnxGetOrders failed: ${error.message}`, payload);
@@ -6037,7 +6051,7 @@ function bnxGetBootstrap(session, payload) {
   const clientId = session.CLIENT_ID;
   const cacheKey = 'bootstrap_v2_' + clientId;
   try {
-    const cached = CacheService.getScriptCache().get(cacheKey);
+    const cached = bnxV585CacheRead_(cacheKey);
     if (cached) return Object.assign({}, JSON.parse(cached), {cached:true});
   } catch(e) {}
   try {
@@ -6051,7 +6065,7 @@ function bnxGetBootstrap(session, payload) {
       tables.push({id:t.TABLE_ID,name:t.TABLE_NUMBER,capacity:Number(t.CAPACITY)||0,section:t.SECTION||''});
     }
     const result={success:true,data:{menu:food.concat(bar),food,bar,counts:{food:food.length,bar:bar.length,total:food.length+bar.length},tables}};
-    try{CacheService.getScriptCache().put(cacheKey,JSON.stringify(result),120);}catch(e){}
+    if(pos && pos.available && pos.available.food && pos.available.bar && food.length+bar.length>0)try{bnxV585CacheWrite_(cacheKey,JSON.stringify(result),120);}catch(e){}
     return result;
   }catch(error){bnxLogError(clientId,'bnxGetBootstrap failed: '+error.message,payload);return {success:false,error:error.message};}
 }
@@ -6527,7 +6541,7 @@ function bnxGetPosMenu(session, payload) {
   try {
     const cacheKey = 'posmenu_v2_' + clientId;
     try {
-      const raw = CacheService.getScriptCache().get(cacheKey);
+      const raw = bnxV585CacheRead_(cacheKey);
       if (raw) {
         const cachedResult = JSON.parse(raw);
         // Never treat an empty POS menu as authoritative. A transient first-load
@@ -6561,7 +6575,7 @@ function bnxGetPosMenu(session, payload) {
     // Cache only a non-empty live menu. Empty results are transient and must
     // not be able to make the POS appear blank for five minutes.
     if (result.available.food && result.available.bar && Number(result.counts.total) > 0) {
-      try { CacheService.getScriptCache().put(cacheKey, JSON.stringify(result), 300); } catch (e) {}
+      try { bnxV585CacheWrite_(cacheKey, JSON.stringify(result), 300); } catch (e) {}
     } else {
       try { CacheService.getScriptCache().remove(cacheKey); } catch (e) {}
     }
@@ -13438,21 +13452,22 @@ function bnxGetBills(session,payload){
   }catch(e){bnxLogError(clientId,'bnxGetBills failed: '+e.message,payload||{});return {success:false,error:e.message};}
 }
 function bnxListBills(session,payload){
-  /* SPEED 2026-10-21 ("bill list instant"): closed days never change except through a bill write, which bumps
-     billgen_ -> past windows are answered from cache (30 min) instead of re-scanning BILL_MASTER / BILL_ITEMS / PAYMENT_MASTER. */
-  const p0=payload||{};
-  try{
-    const rg=bnxFastBillRange_(p0,true), today=bnxBusinessDateKey_();
-    const summary0=p0.SUMMARY_ONLY===true||String(p0.SUMMARY_ONLY).toLowerCase()==='true';
-    if(rg.from&&rg.to&&rg.to<today){
-      const key='lb_v3_'+session.CLIENT_ID+'_'+bnxBillGen_(session.CLIENT_ID)+'_'+rg.from+'_'+rg.to+'_'+(p0.LOCATION_ID||p0.locationId||'')+'_'+(summary0?1:0);
-      const hit=bnxBigCacheGet_(key); if(hit){ try{ const o=JSON.parse(hit); o.cached=true; return o; }catch(e){} }
-      const res=bnxListBillsLive_(session,p0);
-      if(res&&res.success) bnxBigCachePut_(key,JSON.stringify(res),1800);
-      return res;
+  const p=payload||{}; let key='',ttl=5;
+  try {
+    const rg=bnxFastBillRange_(p,true),today=bnxBusinessDateKey_();
+    const summary=p.SUMMARY_ONLY===true||String(p.SUMMARY_ONLY).toLowerCase()==='true';
+    if(rg.from&&rg.to&&rg.to<=today){
+      ttl=rg.to<today?1800:5;
+      key='lb_v593_'+session.CLIENT_ID+'_'+bnxBillGen_(session.CLIENT_ID)+'_'+rg.from+'_'+rg.to+'_'+(p.LOCATION_ID||p.locationId||'')+'_'+(summary?1:0);
+      const hit=bnxBigCacheGet_(key); if(hit){const o=JSON.parse(hit);o.cached=true;return o;}
     }
   }catch(e){}
-  return bnxListBillsLive_(session,p0);
+  // Never execute the expensive live read twice after a cache failure.
+  const res=bnxListBillsLive_(session,p);
+  if(key&&res&&res.success&&Array.isArray(res.bills)){
+    try{bnxBigCachePut_(key,JSON.stringify(res),ttl);}catch(e){}
+  }
+  return res;
 }
 /* 2026-11-19 ("payments mode fix — shows Other"): some screens save PAYMENT_MODE as the master id (PMD00003) or leave it blank
    with only PAYMENT_MODE_ID. Those fell into OTHER in the Bills List cards and pills. The id is now turned into the client's
@@ -13479,6 +13494,10 @@ function bnxListBillsLive_(session,payload){
   try{
     const read=bnxFastBillRead_(clientId,p,true),selected=read.rows.map(function(r){return bnxRowToObject(r,read.headers);});
     const wanted=Object.create(null),counts=Object.create(null),details=Object.create(null),breakdown=Object.create(null),modes=Object.create(null);
+    // V570: reuse identical name resolutions within this request only.
+    const payMemo=new Map(),staffMemo=new Map();
+    function payText(mode,id){const k=JSON.stringify([mode,id]);if(!payMemo.has(k))payMemo.set(k,bnxPayModeText_(clientId,mode,id));return payMemo.get(k);}
+    function staffText(raw){if(!staffMemo.has(raw))staffMemo.set(raw,bnxStaffName_(clientId,raw));return staffMemo.get(raw);}
     const summary=p.SUMMARY_ONLY===true||String(p.SUMMARY_ONLY).toLowerCase()==='true';
     selected.forEach(function(b){if(b.BILL_ID)wanted[String(b.BILL_ID)]=true;});
     function joined(sheetName,fn){
@@ -13506,7 +13525,7 @@ function bnxListBillsLive_(session,payload){
       joined(SHEETS.BILL_ITEMS,function(it){const id=String(it.BILL_ID);counts[id]=(counts[id]||0)+1;(details[id]||(details[id]=[])).push({name:it.ITEM_NAME||'',qty:Number(it.QUANTITY)||0,rate:Number(it.RATE)||0,amt:Number(it.LINE_TOTAL)||0});});
       joined(SHEETS.PAYMENT_MASTER,function(pay){
         if(/^(REFUNDED|REVERSED|CANCELLED|VOID)$/.test(String(pay.PAYMENT_STATUS||'').toUpperCase()))return;
-        const id=String(pay.BILL_ID),amount=Number(pay.AMOUNT)||0,mode=bnxPayModeText_(clientId,pay.PAYMENT_MODE,pay.PAYMENT_MODE_ID);   /* 2026-11-19: PMD… ids -> mode name */
+        const id=String(pay.BILL_ID),amount=Number(pay.AMOUNT)||0,mode=payText(pay.PAYMENT_MODE,pay.PAYMENT_MODE_ID);   /* 2026-11-19: PMD… ids -> mode name */
         const normal=bnxNormalizePaymentMode_(mode),bucket=normal==='CASH'?'CASH':normal==='UPI'?'UPI':normal==='CARD'?'CARD':'OTHER';
         (breakdown[id]||(breakdown[id]={CASH:0,CARD:0,UPI:0,OTHER:0}))[bucket]+=amount;
         if(amount>0&&mode)(modes[id]||(modes[id]=Object.create(null)))[mode]=((modes[id]||{})[mode]||0)+amount;
@@ -13522,7 +13541,7 @@ function bnxListBillsLive_(session,payload){
         (rcpt[id]||(rcpt[id]=Object.create(null)))[md]=((rcpt[id]||{})[md]||0)+(Number(o.AMOUNT)||0); }); } }catch(e){}
     const bills=selected.map(function(b){
       /* 2026-11-19: a paid bill with no PAYMENT_MASTER row (older / imported bills) takes its mode from BILL_MASTER (id -> name) */
-      if(!breakdown[String(b.BILL_ID)]&&String(b.PAYMENT_STATUS||'').toUpperCase()==='PAID'){const bm=bnxPayModeText_(clientId,b.PAYMENT_MODE,b.PAYMENT_MODE_ID),tt=Number(b.GRAND_TOTAL)||0;
+      if(!breakdown[String(b.BILL_ID)]&&String(b.PAYMENT_STATUS||'').toUpperCase()==='PAID'){const bm=payText(b.PAYMENT_MODE,b.PAYMENT_MODE_ID),tt=Number(b.GRAND_TOTAL)||0;
         if(bm&&tt>0){const nb=bnxNormalizePaymentMode_(bm),bk=nb==='CASH'?'CASH':nb==='UPI'?'UPI':nb==='CARD'?'CARD':'OTHER';breakdown[String(b.BILL_ID)]={CASH:0,CARD:0,UPI:0,OTHER:0};breakdown[String(b.BILL_ID)][bk]=tt;modes[String(b.BILL_ID)]={};modes[String(b.BILL_ID)][bm]=tt;}}
       const id=String(b.BILL_ID),bd=breakdown[id]||{CASH:0,CARD:0,UPI:0,OTHER:0},paidModes=Object.keys(modes[id]||{}).sort(function(a,c){return modes[id][c]-modes[id][a];});
       const st=String(b.BILL_STATUS||'').toUpperCase(),ps=String(b.PAYMENT_STATUS||'').toUpperCase();
@@ -13534,7 +13553,7 @@ function bnxListBillsLive_(session,payload){
         items:counts[id]||0,sub:Number(b.SUBTOTAL)||0,gst:(Number(b.TAX_AMOUNT)||0)+(Number(b.SERVICE_CHARGE_GST_AMOUNT)||0),sc:Number(b.SERVICE_CHARGE_AMOUNT)||0,scGst:Number(b.SERVICE_CHARGE_GST_AMOUNT)||0,
         disc:itemDiscount+billDiscount,roundOff:Number(b.ROUND_OFF)||0,total:Number(b.GRAND_TOTAL)||0,pay:paidModes.join(' + ')||String(b.PAYMENT_MODE||''),
         payBreakdown:{CASH:+bd.CASH.toFixed(2),CARD:+bd.CARD.toFixed(2),UPI:+bd.UPI.toFixed(2),OTHER:+bd.OTHER.toFixed(2)},isSplitPayment:paidModes.length>1,
-        status:/^(CANCELLED|VOID)$/.test(st)?'Cancelled':nc?'Complimentary':ps==='PAID'?'Paid':'Pending',billStatus:st,waiter:bnxStaffName_(clientId,b.STEWARD_NAME||b.CREATED_BY||b.FINALIZED_BY),waiterCode:String(b.STEWARD_NAME||b.CREATED_BY||''),billingUserName:b.BILLING_USER_NAME||'Not recorded',billingUserId:b.BILLING_USER_ID||''};
+        status:/^(CANCELLED|VOID)$/.test(st)?'Cancelled':nc?'Complimentary':ps==='PAID'?'Paid':'Pending',billStatus:st,waiter:staffText(b.STEWARD_NAME||b.CREATED_BY||b.FINALIZED_BY),waiterCode:String(b.STEWARD_NAME||b.CREATED_BY||''),billingUserName:b.BILLING_USER_NAME||'Not recorded',billingUserId:b.BILLING_USER_ID||''};
       /* 2026-10-21 settlement register: TOTAL / PAID / DUE / PAYMODE ("UPI-1600.00, CASH-500.00") per bill */
       { const pm=modes[id]||{}; let real=0,credit=false; Object.keys(pm).forEach(function(m){ if(/^(CREDIT|DUE)$/i.test(m)) credit=true; else real+=pm[m]; });
         const tot=Number(b.GRAND_TOTAL)||0; let due=0;
@@ -15708,7 +15727,7 @@ function bnxPrintApi_(session,p,action){
    try{var pc=CacheService.getScriptCache();pc.put('bnx_pq_station_'+cid,String(p.station),60);
     var psh=bnxPqSheet_(cid),pnr=psh.getLastRow();
     var anyJob=pnr>=2&&!!psh.getRange(2,2,pnr-1,1).createTextFinder('^(WAIT|CLAIMED)$').useRegularExpression(true).matchEntireCell(true).findNext();
-    if(!anyJob){pc.put('bnx_pq_empty_v28_'+cid,'1',5);return {success:true,data:{jobs:[],v:new Date().toISOString()},fast:true};}
+    if(!anyJob){pc.put('bnx_pq_empty_v28_'+cid,'1',1);return {success:true,data:{jobs:[],v:new Date().toISOString()},fast:true};}
    }catch(fastErr){}
   }
   if(['PRINTER_MASTER_SAVE','PRINT_QUEUE_ADD','PRINT_QUEUE_CLAIM','PRINT_QUEUE_DONE'].indexOf(action)>=0){
@@ -15763,7 +15782,7 @@ function bnxPrintApi_(session,p,action){
     var job=JSON.parse(v[3]);v[1]='CLAIMED';v[4]=station;v[5]=iso;v[6]=iso;
     sh.getRange(rn,1,1,8).setValues([v]);jobs.push(job);taken[v[2]]=true;
    }
-   if(!hits.length)try{CacheService.getScriptCache().put('bnx_pq_empty_v28_'+cid,'1',5);}catch(cacheError){}
+   if(!hits.length)try{CacheService.getScriptCache().put('bnx_pq_empty_v28_'+cid,'1',1);}catch(cacheError){}
    return {success:true,data:{jobs:jobs,v:iso}};
   }
   if(action==='PRINT_QUEUE_DONE'){
@@ -17618,6 +17637,15 @@ function bnxOp38Exact_(sh,column,keys,ignoreCase){
  var numbers=Array.from(new Set(cells.map(function(c){return c.getRow();}))).sort(function(a,b){return a-b;}),rows=[],outNumbers=[],runs=[];
  numbers.forEach(function(n){var r=runs[runs.length-1];if(r&&n-r[1]<=6)r[1]=n;else runs.push([n,n]);});
  var wanted=Object.create(null);keys.forEach(function(k){wanted[ignoreCase?k.toUpperCase():k]=true;});
+ // V591: fragmented matches otherwise cause one remote spreadsheet read per run.
+ // Merge nearby runs within a bounded cell budget; exact ID filtering below is unchanged.
+ if(runs.length>8){
+  var merged=[], maxRows=Math.max(1,Math.floor(120000/Math.max(1,h.length)));
+  runs.forEach(function(run){var prev=merged[merged.length-1];
+   if(prev && run[0]-prev[1]<=250 && run[1]-prev[0]+1<=maxRows)prev[1]=run[1];
+   else merged.push(run.slice());
+  });runs=merged;
+ }
  runs.forEach(function(run){var values=sh.getRange(run[0],1,run[1]-run[0]+1,h.length).getValues();values.forEach(function(row,i){var v=String(row[ci]);if(ignoreCase)v=v.trim();if(wanted[ignoreCase?v.toUpperCase():v]){rows.push(row);outNumbers.push(run[0]+i);}});});
  return {headers:h,rows:rows,rowNumbers:outNumbers};
 }
@@ -19004,4 +19032,21 @@ function bnxGrowthSectionImage_(session,p){
  cols.forEach(k=>sh.getRange(hits[0].getRow(),h.indexOf(k)+1).setValue(url));SpreadsheetApp.flush();bnxInvalidateMasterCache_(cid);CacheService.getScriptCache().remove('posmenu_v2_'+cid);
  return {success:true,imageUrl:url,itemId:id};
  }catch(e){return {success:false,error:e.message};}finally{lock.releaseLock();}
+}
+
+/* V585: large menu/bootstrap cache, retaining existing invalidation keys. */
+function bnxV585CacheRead_(key) {
+  try {
+    var head=CacheService.getScriptCache().get(key);
+    if (!head) return null;
+    if (head.charAt(0)==='{') return head;
+    var packed=bnxBigCacheGet_(key);
+    return packed ? Utilities.ungzip(Utilities.newBlob(Utilities.base64Decode(packed),'application/gzip')).getDataAsString('UTF-8') : null;
+  } catch(e) { return null; }
+}
+function bnxV585CacheWrite_(key, json, ttl) {
+  try {
+    var packed=Utilities.base64Encode(Utilities.gzip(Utilities.newBlob(json,'application/json')).getBytes());
+    bnxBigCachePut_(key,packed,ttl);
+  } catch(e) {}
 }
