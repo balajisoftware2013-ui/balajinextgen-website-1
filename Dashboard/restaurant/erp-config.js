@@ -355,6 +355,7 @@ function _normalise(raw) {
     flat.full_name  ||
     u.FULL_NAME     ||
     u.full_name     ||
+    u.fullName      ||
     u.name          ||
     ''
   ).toString().trim();
@@ -401,6 +402,8 @@ function _normalise(raw) {
   const sessionToken = (
     flat.sessionToken ||
     flat.SESSION_TOKEN ||
+    flat.token ||
+    raw.token ||
     raw.sessionToken  ||
     ''
   ).toString().trim();
@@ -448,15 +451,16 @@ const ERP = {
     /* 2026-10-15 ("not be close till logout"): staff logins never expire on this device — only the
        Logout button ends them. SUPER_ADMIN keeps its 2-hour security limit. */
     const isSuperAdmin = (n.ROLE || "").toUpperCase() === "SUPER_ADMIN";
-    if (isSuperAdmin) localStorage.setItem(ERP_KEYS.EXPIRY, Date.now() + 2 * 60 * 60 * 1000);
-    else localStorage.removeItem(ERP_KEYS.EXPIRY);
+    const serverExpiry = new Date(n.expiresAt || n.TOKEN_EXPIRY || 0).getTime();
+    const limit = Date.now() + (isSuperAdmin ? 2 : 24) * 60 * 60 * 1000;
+    localStorage.setItem(ERP_KEYS.EXPIRY, Number.isFinite(serverExpiry) && serverExpiry > 0 ? Math.min(serverExpiry, limit) : limit);
   },
 
   getUser(){
     try{
       const expiry = parseInt(localStorage.getItem(ERP_KEYS.EXPIRY) || '0');
       /* only SUPER_ADMIN logins time out; every other role stays signed in until Logout */
-      if(expiry && Date.now() > expiry && _erpNormRole(localStorage.getItem(ERP_KEYS.ROLE)) === 'SUPER_ADMIN'){
+      if(expiry && Date.now() >= expiry){
         this._clearStorage();
         return null;
       }
@@ -521,7 +525,7 @@ const ERP = {
   requireLogin(allowedRoles){
     if(window.location.protocol==='file:') return {};
     const user = this.getUser();
-    if(!user){
+    if(!user || !this.getSession()){
       _safeNavigate(_erpLoginPage());
       return null;
     }
@@ -569,7 +573,7 @@ const ERP = {
   },
 };
 
-let _ERP_API_URL = ERP_FALLBACK_API;
+let _ERP_API_URL = ERP_API_ENDPOINTS.V2_AUTH;
 
 /* ── FIX ("data doesn't sync between devices" — inventory.html): every
    page in this suite (purchase-module.html, bar_module.html, kitchen-
@@ -634,7 +638,7 @@ function _erpDemoLogin(loginId, password) {
 
 async function erpApiRequest(payload, endpoint){
   let raw;
-  const ep = endpoint || (/^(LOGIN|LOGOUT|AUTH_LOGIN|VERIFY_LOGIN)$/.test(String(payload&&payload.action||''))?'V2_AUTH':'V2_CORE');
+  const ep = endpoint || (/^(LOGIN|LOGOUT|AUTH_LOGIN|VERIFY_LOGIN|VERIFY_SESSION|OTP_LOGIN|SEND_OTP)$/.test(String(payload&&payload.action||''))?'V2_AUTH':'V2_CORE');
   const pageEndpoints=typeof GAS_APIS_DASH!=='undefined'?GAS_APIS_DASH:null;
   const target=(pageEndpoints&&pageEndpoints[ep])||ERP_API_ENDPOINTS[ep]||_ERP_API_URL;
 
