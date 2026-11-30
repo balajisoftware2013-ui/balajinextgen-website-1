@@ -884,6 +884,13 @@ function bnxGgThanksSend_(cid, cfg, br, site, mobile, name, table) {
 /* ═════════════════════════════════════════════════════════════════════════════════════════════════════════
    LANDING PAGE (one public call)
    ═════════════════════════════════════════════════════════════════════════════════════════════════════════ */
+function bnxGgPastPublicEvents599_(cid) {
+  var ids=bnxGgPublicEventIds_(cid), today=bnxGgIst_('yyyy-MM-dd');
+  return bnxQrpEvents_(cid,false).filter(function(e){
+    var d=bnxGgDate_(e.date);
+    return d && d<today && ids.indexOf(String(e.id))>=0 && /^(true|yes|1|active)$/i.test(String(e.active)) && !/^(cancelled|canceled|draft|private)$/i.test(String(e.status||'')) && !(typeof bnxQrpIsCfg_==='function' && bnxQrpIsCfg_(e)) && !/^BNXCFG:/.test(String(e.description||''));
+  }).map(function(e){return {id:e.id,title:e.title,date:bnxGgDate_(e.date),time:e.time,venue:e.venue,description:e.description,posterImg:e.posterImg,posterThumb:e.posterThumb,past:true};});
+}
 function bnxGgLanding_(cid) {
   var cache = CacheService.getScriptCache(), ck = 'gglanding_' + cid, hit = null;
   try { hit=cache.get(ck); } catch(e){}
@@ -901,6 +908,7 @@ function bnxGgLanding_(cid) {
       categories: Object.keys(cats).slice(0, 16), itemCount: (pub.food || []).length + (pub.bar || []).length, orderOn: !!cfg.menuOrderOn },
     video: (pub.promo && pub.promo.video && pub.promo.video.active) ? pub.promo.video.videoUrl : '',
     events: bnxGgEventsWithTickets_(cid, true).map(function(e){if(!cfg.ticketsOn)e.tickets=[];return e;}),
+    pastEvents: bnxGgPastPublicEvents599_(cid),
     resv: { on: cfg.resvOn, open: cfg.resvOpen, close: cfg.resvClose, slotMin: cfg.slotMin, maxPax: cfg.maxPax, maxDays: cfg.maxDays, leadMin: cfg.leadMin,
       areas: String(cfg.areas || '').split(',').map(function (s) { return s.trim(); }).filter(String), occasions: String(cfg.occasions || '').split(',').map(function (s) { return s.trim(); }).filter(String),
       closedDays: cfg.closedDays, today: bnxGgIst_('yyyy-MM-dd') },
