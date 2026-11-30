@@ -634,7 +634,7 @@ function _erpDemoLogin(loginId, password) {
 
 async function erpApiRequest(payload, endpoint){
   let raw;
-  const ep = endpoint || (/^(LOGIN|LOGOUT|AUTH_LOGIN|VERIFY_LOGIN)$/.test(String(payload&&payload.action||''))?'V2_AUTH':'V2_CORE');
+  const ep = endpoint || (/^(LOGIN|LOGOUT|AUTH_LOGIN|VERIFY_LOGIN|VERIFY_SESSION|OTP_LOGIN|SEND_OTP)$/.test(String(payload&&payload.action||''))?'V2_AUTH':'V2_CORE');
   const pageEndpoints=typeof GAS_APIS_DASH!=='undefined'?GAS_APIS_DASH:null;
   const target=(pageEndpoints&&pageEndpoints[ep])||ERP_API_ENDPOINTS[ep]||_ERP_API_URL;
 
