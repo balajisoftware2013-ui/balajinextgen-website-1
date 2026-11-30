@@ -941,9 +941,7 @@ function bnxGgPublic_(p) {
         out={success:true,mode:'QR_MENU_ROUTE',destination:mode581,number:num581}; break;
       case 'WA_STATUS': return bnxWaStatus_(p);
       case 'EVENTS_FAST':
-        var ev605=bnxQrpEvents_(cid,false), ids605=bnxGgPublicEventIds_(cid), day605=bnxGgIst_('yyyy-MM-dd');
-        var safe605=ev605.filter(function(e){return bnxGgEventVisible545_(e,ids605,day605);}).map(function(e){return {id:e.id,title:e.title,date:bnxGgDate_(e.date),posterImg:e.posterImg,posterThumb:e.posterThumb,description:e.description};});
-        out={success:true,mode:'EVENTS_FAST',clientId:cid,events:safe605,pastEvents:bnxGgPastPublicEvents599_(cid)}; break;
+        out=bnxGgFastEvents609_(cid); break;
       case 'LANDING': out = bnxGgLanding_(cid); break;
       case 'RESV_SLOTS': var d = bnxGgDate_(p.date); var cfg = bnxGgCfg_(cid); var why = bnxGgResvCheck_(cid, cfg, d, '00:00');
         out = { success: true, date: d, closed: why || '', slots: why ? [] : bnxGgSlots_(cid, d, cfg) }; break;
@@ -1845,4 +1843,25 @@ function bnx583OutLog_(cid, mobile, msg, result) {
     sh.appendRow([new Date(),String(mobile),'OUT',"'"+text.slice(0,4000),'Auto',String(result.id||''),result.sent?'SENT':'FAILED',String(result.error||'').slice(0,300),'AUTO']);
     CacheService.getScriptCache().remove('wai_list_'+cid);
   }catch(e){Logger.log('V583 outbound log failed: '+e.message);}
+}
+
+/* V609: read-only public event feed, one event scan. */
+function bnxGgFastEvents609_(cid) {
+  var ids=bnxGgPublicEventIds_(cid), today=bnxGgIst_('yyyy-MM-dd');
+  var rows=bnxQrpEvents_(cid,false), live=[], past=[];
+  if(!Array.isArray(rows)) throw new Error('Event list unavailable');
+  rows.forEach(function(e){
+    if(!e || ids.indexOf(String(e.id))<0 || !/^(true|yes|1|active)$/i.test(String(e.active))) return;
+    if(/^(cancelled|canceled|draft|private)$/i.test(String(e.status||'').trim())) return;
+    if((typeof bnxQrpIsCfg_==='function' && bnxQrpIsCfg_(e)) || /^BNXCFG:/.test(String(e.description||'')) || /GUEST SCREEN SETTINGS/.test(String(e.title||''))) return;
+    var d=bnxGgDate_(e.date); if(!d)return;
+    var card={id:e.id,title:e.title,date:d,time:e.time,venue:e.venue,description:e.description,posterImg:e.posterImg,posterThumb:e.posterThumb};
+    if(d<today){card.past=true;past.push(card);} else if(bnxGgEventVisible545_(e,ids,today))live.push(card);
+  });
+  live.sort(function(a,b){return a.date.localeCompare(b.date);});past.sort(function(a,b){return b.date.localeCompare(a.date);});
+  return {success:true,mode:'EVENTS_FAST',clientId:cid,build:'V609',events:live,pastEvents:past};
+}
+function RUN_V609_EVENT_CHECK(){
+  var t=Date.now(), r=bnxGgPublic_({clientId:'CL00010',mode:'EVENTS_FAST'});
+  Logger.log(JSON.stringify({build:'V609',success:!!(r&&r.success),error:r&&r.error,live:r&&r.events&&r.events.length,past:r&&r.pastEvents&&r.pastEvents.length,ms:Date.now()-t}));
 }
