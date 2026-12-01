@@ -596,7 +596,7 @@ if (IS_LOCAL_FILE) { console.log('[ERP] Local file mode - GAS calls disabled'); 
 
 function erpLoadRegistry(cb){
   // Use direct fallback URL — avoids JSONP errors on Netlify
-  console.log('✅ ERP API URL:', _ERP_API_URL);
+  console.log('[ERP] Auth endpoint:', _ERP_API_URL, 'Core endpoint:', ERP_API_ENDPOINTS.V2_CORE);
   if(cb) cb(_ERP_API_URL);
 }
 
