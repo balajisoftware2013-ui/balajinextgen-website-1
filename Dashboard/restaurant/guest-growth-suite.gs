@@ -1658,7 +1658,7 @@ function bnxGgQrReplyV2_(q,mobile,name,visitCount){
     if(q.eventName)return {sent:false,error:'Invalid menu event reference'};
     if(!cfg.waAutoMenu)return {sent:false,error:'Menu reply disabled'};
     var brand=bnxGgBrand_(cid), title=brand.name||'our restaurant';
-    var url=site+'menu-scan.html?client='+encodeURIComponent(cid);
+    var url=site+'restaurant-menu.html?client='+encodeURIComponent(cid)+'&menus=food%2Cbar%2Ccocktail';
     var book=site+'menu-book.html?c='+encodeURIComponent(cid);
     var message=title+' | Our Menu\n'+(cfg.waMenuText||'Discover our food, drinks and chef specials.');
     var sent=bnxGgCta_(cid,mobile,bnxQrImage614_(cid,true,brand.logo),message,'Powered by Balaji NextGen','Explore Menu',url);
