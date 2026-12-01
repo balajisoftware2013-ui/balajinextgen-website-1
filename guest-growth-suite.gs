@@ -561,11 +561,11 @@ function bnxGgSlots_(cid, date, cfg, rows) {
   rows = rows || bnxGgRows_(bnxGgResvSh_(cid));
   var used = {}, dayUsed = 0;
   rows.forEach(function (r) { if (String(r.DATE) !== date || !GG_RV_LIVE[String(r.STATUS).toUpperCase()]) return;
-    var s = bnxGgSlotOf_(r.TIME, cfg.slotMin); used[s] = (used[s] || 0) + Number(r.PAX || 0); dayUsed += Number(r.PAX || 0); });
+    var rm=bnxGgMin_(r.TIME); if(rm<open&&close>1440)rm+=1440; var s=bnxGgHm_(open+Math.floor((rm-open)/cfg.slotMin)*cfg.slotMin); used[s] = (used[s] || 0) + Number(r.PAX || 0); dayUsed += Number(r.PAX || 0); });
   var today = bnxGgIst_('yyyy-MM-dd'), nowMin = bnxGgMin_(bnxGgIst_('HH:mm')), out = [];
   for (var m = open; m + cfg.slotMin <= close + 0.1; m += cfg.slotMin) {
     var t = bnxGgHm_(m), late = m >= 1440;                           /* after midnight = still this business night */
-    var past = date === today && !late && m < nowMin + cfg.leadMin;
+    var past = date === today && m < nowMin + cfg.leadMin;
     var left = Math.max(0, cfg.slotCap - (used[t] || 0));
     if (cfg.dayCap) left = Math.min(left, Math.max(0, cfg.dayCap - dayUsed));
     out.push({ time: t, left: past ? 0 : left, past: past });
@@ -594,11 +594,12 @@ function bnxGgReserve_(p) {
   if (bnxGgOver_('ggrv_m_' + cid + '_' + mobile + '_' + bnxGgIst_('yyyyMMdd'), 5, 90000)) return { success: false, error: 'Too many booking requests from this number today — please call us' };
   if (p.requestId) { var hit = CacheService.getScriptCache().get('ggrv_req_' + cid + '_' + String(p.requestId).slice(0, 80)); if (hit) return JSON.parse(hit); }
   var lock = bnxGgLock_('resv_' + cid);
+  if(lock.got===false) return {success:false,error:'Booking service busy. Please retry.'};
   try {
     var sh = bnxGgResvSh_(cid), rows = bnxGgRows_(sh);
     var dup = rows.filter(function (r) { return String(r.MOBILE) === mobile && String(r.DATE) === date && GG_RV_LIVE[String(r.STATUS).toUpperCase()]; })[0];
     if (dup) return { success: true, duplicate: true, reqId: dup.REQ_ID, status: dup.STATUS, date: date, time: dup.TIME, pax: Number(dup.PAX) };
-    var slot = bnxGgSlotOf_(time, cfg.slotMin), sl = bnxGgSlots_(cid, date, cfg, rows).filter(function (s) { return s.time === slot; })[0];
+    var slot = time, sl = bnxGgSlots_(cid, date, cfg, rows).filter(function (s) { return s.time === slot; })[0];
     if (!sl) return { success: false, error: 'That time is outside our booking hours (' + cfg.resvOpen + ' – ' + cfg.resvClose + ')' };
     if (sl.past) return { success: false, error: 'Please book at least ' + cfg.leadMin + ' minutes ahead' };
     if (sl.left < pax) return { success: false, soldOut: true, error: sl.left ? 'Only ' + sl.left + ' seats left at ' + slot + ' — try fewer guests or another time' : 'Fully booked at ' + slot + ' — please pick another time' };
@@ -912,7 +913,7 @@ function bnxGgPastPublicEvents599_(cid) {
   var ids=bnxGgPublicEventIds_(cid), today=bnxGgIst_('yyyy-MM-dd');
   return bnxQrpEvents_(cid,false).filter(function(e){
     var d=bnxGgDate_(e.date);
-    return d && d<today && ids.indexOf(String(e.id))>=0 && (/^(true|yes|1|active)$/i.test(String(e.active)) || /^(completed|expired)$/i.test(String(e.status||''))) && !/^(cancelled|canceled|draft|private)$/i.test(String(e.status||'')) && !(typeof bnxQrpIsCfg_==='function' && bnxQrpIsCfg_(e)) && !/^BNXCFG:/.test(String(e.description||''));
+    return d && d<today && ids.indexOf(String(e.id))>=0 && !/^(cancelled|canceled|draft|private)$/i.test(String(e.status||'')) && !(typeof bnxQrpIsCfg_==='function' && bnxQrpIsCfg_(e)) && !/^BNXCFG:/.test(String(e.description||''));
   }).map(function(e){return {id:e.id,title:e.title,date:bnxGgDate_(e.date),time:e.time,venue:e.venue,description:e.description,posterImg:e.posterImg,posterThumb:e.posterThumb,videoUrl:e.videoUrl,past:true};});
 }
 function bnxGgLanding_(cid) {
@@ -1720,7 +1721,7 @@ function bnxGgSetPublicApproval_(cid,id,approved){
  var lock=LockService.getScriptLock(); if(!lock.tryLock(5000))throw new Error('Busy; retry approval');
  try { var ev=bnxQrpEvents_(cid,false).filter(function(e){return String(e.id)===id && !(typeof bnxQrpIsCfg_==='function'&&bnxQrpIsCfg_(e));})[0];
  if(!ev || !/^[A-Za-z0-9_]{1,30}$/.test(id))throw new Error('Unknown event');
- if(approved && !bnxGgEventVisible545_(ev,[id],bnxGgIst_('yyyy-MM-dd')))throw new Error('Event must be active and current');
+ if(approved && !bnxGgPastEligible632_(ev) && !bnxGgEventVisible545_(ev,[id],bnxGgIst_('yyyy-MM-dd')))throw new Error('Event must be eligible for public display');
  var ids=bnxGgPublicEventIds_(cid).filter(function(x){return x!==id;}); if(approved)ids.push(id);
  PropertiesService.getScriptProperties().setProperty('WA_PUBLIC_EVENTS_'+cid,ids.join(',')); bnxGgClearLanding_(cid);
  } finally {lock.releaseLock();}
@@ -1877,7 +1878,7 @@ function bnxGgFastEvents609_(cid) {
   var rows=bnxQrpEvents_(cid,false), live=[], past=[];
   if(!Array.isArray(rows)) throw new Error('Event list unavailable');
   rows.forEach(function(e){
-    if(!e || ids.indexOf(String(e.id))<0 || (!/^(true|yes|1|active)$/i.test(String(e.active)) && !/^(completed|expired)$/i.test(String(e.status||'')))) return;
+    if(!e || ids.indexOf(String(e.id))<0) return;
     if(/^(cancelled|canceled|draft|private)$/i.test(String(e.status||'').trim())) return;
     if((typeof bnxQrpIsCfg_==='function' && bnxQrpIsCfg_(e)) || /^BNXCFG:/.test(String(e.description||'')) || /GUEST SCREEN SETTINGS/.test(String(e.title||''))) return;
     var d=bnxGgDate_(e.date); if(!d)return;
@@ -1893,3 +1894,12 @@ function RUN_V609_EVENT_CHECK(){
 }
 
 function bnxQrImage614_(cid,menu,fallback){var c=bnxGgCfg_(cid),u=menu?c.waMenuImageUrl:c.waWelcomeImageUrl; if(/^https:\/\//i.test(u||''))return u; if(cid==='CL00010')return 'https://www.balajinextgen.in/assets/restaurants/CL00010/'+(menu?'interior.jpg':'welcome-banner.jpg'); return /^https:\/\//i.test(c.coverUrl||'')?c.coverUrl:(fallback||'https://www.balajinextgen.in/assets/restaurants/default/welcome.jpg');}
+
+function bnxGgPastEligible632_(e){var d=bnxGgDate_(e.date);return !!d && d<bnxGgIst_('yyyy-MM-dd') && !/^(cancelled|canceled|draft|private)$/i.test(String(e.status||'').trim()) && !(typeof bnxQrpIsCfg_==='function'&&bnxQrpIsCfg_(e)) && !/^BNXCFG:/.test(String(e.description||''));}
+function RUN_V632_Publish_CL00010_History(){
+ var cid='CL00010', wanted=[['DJ PERCH','2026-11-14'],['GAVIE','2026-11-28'],['DILNAWAZ','2026-11-29']], rows=bnxQrpEvents_(cid,false);
+ var matches=wanted.map(function(w){var a=rows.filter(function(e){return String(e.title||'').trim().toUpperCase()===w[0]&&bnxGgDate_(e.date)===w[1]&&bnxGgPastEligible632_(e);});if(a.length!==1)throw new Error('Expected one eligible event: '+w.join(' ')+', found '+a.length);return a[0];});
+ var lock=LockService.getScriptLock();lock.waitLock(5000);try{var ids=bnxGgPublicEventIds_(cid);matches.forEach(function(e){if(ids.indexOf(String(e.id))<0)ids.push(String(e.id));});PropertiesService.getScriptProperties().setProperty('WA_PUBLIC_EVENTS_'+cid,ids.join(','));bnxGgClearLanding_(cid);}finally{lock.releaseLock();}
+ return RUN_V632_Verify_CL00010_History();
+}
+function RUN_V632_Verify_CL00010_History(){var r=bnxGgFastEvents609_('CL00010');Logger.log(JSON.stringify(r.pastEvents.map(function(e){return {title:e.title,date:e.date,poster:!!(e.posterImg||e.posterThumb),video:!!e.videoUrl};})));return r.pastEvents.length;}
