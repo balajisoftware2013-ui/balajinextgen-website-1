@@ -1,3 +1,4 @@
+// V680: reduce temporary allocations in exact filtered reads; preserve matching and writes.
 // V670 targeted read optimization; existing router and writes retained.
 // V645 targeted report consistency and exact historical reads.
 // V549: avoid spreadsheet timezone RPC for text/numeric BILL_TIME values.
@@ -13202,11 +13203,11 @@ function bnxReadFilteredRows_(sheet, colNames, test) {
     g.end=x.c;g.keys.push(x);
   });
   groups.forEach(function(g){const v=sheet.getRange(2,g.start+1,n,g.end-g.start+1).getValues();
-    g.keys.forEach(function(x){cols[x.k]=v.map(function(r){return [r[x.c-g.start]];});});});
+    g.keys.forEach(function(x){cols[x.k]=v.map(function(r){return r[x.c-g.start];});});});
   const hit = [];
   for (let i = 0; i < n; i++) {
     const v = new Array(cols.length);
-    for (let c = 0; c < cols.length; c++) v[c] = cols[c][i][0];
+    for (let c = 0; c < cols.length; c++) v[c] = cols[c][i];
     if (test(v)) hit.push(i + 2);
   }
   if (!hit.length) return { headers: headers, rows: [] };
