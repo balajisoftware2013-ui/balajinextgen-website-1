@@ -191,7 +191,7 @@ var GG_CFG_DEFAULT = {
   maxDays: 60, leadMin: 60, closedDays: '', areas: 'Indoor, Outdoor, Bar, Private dining', occasions: 'Birthday, Anniversary, Date night, Business, Party',
   ticketsOn: true, ticketHoldMin: 0, upiId: '', upiName: '', fbOn: true, fbLowAlert: 3, alertEmail: '', reviewUrl: '',
   tagline: '', about: '', hours: '', instagram: '', facebook: '', mapUrl: '', coverUrl: '', brandColor: '', menuOrderOn: false,
-  waWelcomeImageUrl: '', waMenuImageUrl: '', waWelcomeText: '', waMenuText: '', qrMenuMode: 'wa', waAutoMenu: true, waTodayEvents: true, waUpcomingEvents: true, waEventPoster: true, waMenuBook: true, waMarketing: false, waSmsFallback: false, waGreeting: true, waQrWelcome: true, siteUrl: '', waOrder: true, waCheckinText: '', waMenuBtn: '', waThanksText: '', waRateBtn: '', waThanksDelayMin: 30
+  waWelcomeImageUrl: '', waMenuImageUrl: '', waWelcomeText: '', waMenuText: '', qrMenuMode: 'wa', waAutoMenu: true, waTodayEvents: false, waUpcomingEvents: false, waEventPoster: false, waMenuBook: false, waMarketing: false, waSmsFallback: false, waGreeting: true, waQrWelcome: true, siteUrl: '', waOrder: true, waCheckinText: '', waMenuBtn: '', waThanksText: '', waRateBtn: '', waThanksDelayMin: 30
 };
 function bnxGgCfg_(cid) {
   var o = {}; try { o = JSON.parse(PropertiesService.getScriptProperties().getProperty('GG_CFG_' + cid) || '{}') || {}; } catch (e) { o = {}; }
