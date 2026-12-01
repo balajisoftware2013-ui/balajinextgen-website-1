@@ -2171,10 +2171,12 @@ var BNX_CODE_ROUTES_GG = true;
 function doPost(e) { return bnxCoreDoPost_(e); }
 function bnxCoreDoPost_(e) {
   const op28RequestStart=Date.now();
+  let v681Action='UNKNOWN', v681Outcome='returned';
   try {
     const requestBody = e.postData.contents;
     const payload = JSON.parse(requestBody);
     const action = payload.action || '';
+    v681Action=/^[A-Z][A-Z0-9_]{0,79}$/.test(action)?action:(payload.object==='whatsapp_business_account'?'WA_WEBHOOK':'UNKNOWN');
     const sessionToken = payload.sessionToken || '';
     const clientId = payload.clientId || '';
     const requestId = payload.requestId || '';
@@ -2559,8 +2561,11 @@ case 'GET_SALES_CHANNEL_REPORT': result = bnxGetSalesChannelReport(session, payl
     }
     return respondJson(result);
   } catch (error) {
+    v681Outcome='exception';
     console.error('[Backend Error]', error);
     return respondJson({ success: false, error: error.message });
+  } finally {
+    try { var ms=Date.now()-op28RequestStart; if(ms>=1000||v681Outcome==='exception') console.log('[BNX_V681] '+JSON.stringify({action:v681Action,elapsedMs:ms,outcome:v681Outcome,build:'V681'})); } catch(ignore) {}
   }
 }
 
