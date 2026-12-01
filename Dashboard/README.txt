@@ -1,1 +1,1 @@
-Merge Dashboard and assets into existing Netlify site root. CL00010 only: fixed real interior still overrides remote cover and hero video. Other clients unchanged. Keep existing files. Hard refresh after deploy. Live deployment not tested.
+Merge Dashboard and assets into Netlify. No Apps Script changes. Gallery speed 95 px/s. Missing posters show text. Muted video autoplay depends on browser policy.
