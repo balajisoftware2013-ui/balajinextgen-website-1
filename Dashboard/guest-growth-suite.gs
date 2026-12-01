@@ -913,7 +913,7 @@ function bnxGgPastPublicEvents599_(cid) {
   var ids=bnxGgPublicEventIds_(cid), today=bnxGgIst_('yyyy-MM-dd');
   return bnxQrpEvents_(cid,false).filter(function(e){
     var d=bnxGgDate_(e.date);
-    return d && d<today && ids.indexOf(String(e.id))>=0 && (/^(true|yes|1|active)$/i.test(String(e.active)) || /^(completed|expired)$/i.test(String(e.status||''))) && !/^(cancelled|canceled|draft|private)$/i.test(String(e.status||'')) && !(typeof bnxQrpIsCfg_==='function' && bnxQrpIsCfg_(e)) && !/^BNXCFG:/.test(String(e.description||''));
+    return d && d<today && ids.indexOf(String(e.id))>=0 && !/^(cancelled|canceled|draft|private)$/i.test(String(e.status||'')) && !(typeof bnxQrpIsCfg_==='function' && bnxQrpIsCfg_(e)) && !/^BNXCFG:/.test(String(e.description||''));
   }).map(function(e){return {id:e.id,title:e.title,date:bnxGgDate_(e.date),time:e.time,venue:e.venue,description:e.description,posterImg:e.posterImg,posterThumb:e.posterThumb,videoUrl:e.videoUrl,past:true};});
 }
 function bnxGgLanding_(cid) {
@@ -1721,7 +1721,7 @@ function bnxGgSetPublicApproval_(cid,id,approved){
  var lock=LockService.getScriptLock(); if(!lock.tryLock(5000))throw new Error('Busy; retry approval');
  try { var ev=bnxQrpEvents_(cid,false).filter(function(e){return String(e.id)===id && !(typeof bnxQrpIsCfg_==='function'&&bnxQrpIsCfg_(e));})[0];
  if(!ev || !/^[A-Za-z0-9_]{1,30}$/.test(id))throw new Error('Unknown event');
- if(approved && !bnxGgEventVisible545_(ev,[id],bnxGgIst_('yyyy-MM-dd')))throw new Error('Event must be active and current');
+ if(approved && !bnxGgPastEligible632_(ev) && !bnxGgEventVisible545_(ev,[id],bnxGgIst_('yyyy-MM-dd')))throw new Error('Event must be eligible for public display');
  var ids=bnxGgPublicEventIds_(cid).filter(function(x){return x!==id;}); if(approved)ids.push(id);
  PropertiesService.getScriptProperties().setProperty('WA_PUBLIC_EVENTS_'+cid,ids.join(',')); bnxGgClearLanding_(cid);
  } finally {lock.releaseLock();}
@@ -1878,7 +1878,7 @@ function bnxGgFastEvents609_(cid) {
   var rows=bnxQrpEvents_(cid,false), live=[], past=[];
   if(!Array.isArray(rows)) throw new Error('Event list unavailable');
   rows.forEach(function(e){
-    if(!e || ids.indexOf(String(e.id))<0 || (!/^(true|yes|1|active)$/i.test(String(e.active)) && !/^(completed|expired)$/i.test(String(e.status||'')))) return;
+    if(!e || ids.indexOf(String(e.id))<0) return;
     if(/^(cancelled|canceled|draft|private)$/i.test(String(e.status||'').trim())) return;
     if((typeof bnxQrpIsCfg_==='function' && bnxQrpIsCfg_(e)) || /^BNXCFG:/.test(String(e.description||'')) || /GUEST SCREEN SETTINGS/.test(String(e.title||''))) return;
     var d=bnxGgDate_(e.date); if(!d)return;
@@ -1894,3 +1894,12 @@ function RUN_V609_EVENT_CHECK(){
 }
 
 function bnxQrImage614_(cid,menu,fallback){var c=bnxGgCfg_(cid),u=menu?c.waMenuImageUrl:c.waWelcomeImageUrl; if(/^https:\/\//i.test(u||''))return u; if(cid==='CL00010')return 'https://www.balajinextgen.in/assets/restaurants/CL00010/'+(menu?'interior.jpg':'welcome-banner.jpg'); return /^https:\/\//i.test(c.coverUrl||'')?c.coverUrl:(fallback||'https://www.balajinextgen.in/assets/restaurants/default/welcome.jpg');}
+
+function bnxGgPastEligible632_(e){var d=bnxGgDate_(e.date);return !!d && d<bnxGgIst_('yyyy-MM-dd') && !/^(cancelled|canceled|draft|private)$/i.test(String(e.status||'').trim()) && !(typeof bnxQrpIsCfg_==='function'&&bnxQrpIsCfg_(e)) && !/^BNXCFG:/.test(String(e.description||''));}
+function RUN_V632_Publish_CL00010_History(){
+ var cid='CL00010', wanted=[['DJ PERCH','2026-11-14'],['GAVIE','2026-11-28'],['DILNAWAZ','2026-11-29']], rows=bnxQrpEvents_(cid,false);
+ var matches=wanted.map(function(w){var a=rows.filter(function(e){return String(e.title||'').trim().toUpperCase()===w[0]&&bnxGgDate_(e.date)===w[1]&&bnxGgPastEligible632_(e);});if(a.length!==1)throw new Error('Expected one eligible event: '+w.join(' ')+', found '+a.length);return a[0];});
+ var lock=LockService.getScriptLock();lock.waitLock(5000);try{var ids=bnxGgPublicEventIds_(cid);matches.forEach(function(e){if(ids.indexOf(String(e.id))<0)ids.push(String(e.id));});PropertiesService.getScriptProperties().setProperty('WA_PUBLIC_EVENTS_'+cid,ids.join(','));bnxGgClearLanding_(cid);}finally{lock.releaseLock();}
+ return RUN_V632_Verify_CL00010_History();
+}
+function RUN_V632_Verify_CL00010_History(){var r=bnxGgFastEvents609_('CL00010');Logger.log(JSON.stringify(r.pastEvents.map(function(e){return {title:e.title,date:e.date,poster:!!(e.posterImg||e.posterThumb),video:!!e.videoUrl};})));return r.pastEvents.length;}
