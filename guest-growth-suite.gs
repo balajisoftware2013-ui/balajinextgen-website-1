@@ -365,7 +365,9 @@ function bnxWaHandle_(body, log) {
               var label551=function(v){return String(v||'').trim().replace(/\s+/g,'_').replace(/[^A-Za-z0-9_]/g,'').slice(0,30);};
               var party551=label551(clean551[2]), event551=label551(clean551[3]);
               if((clean551[2]&&!party551)||(clean551[3]&&!event551)){ent.result='Invalid event label';log.push(ent);return;}
-              text='Hello! Please send me the menu\n#CI-'+mapped523+'-'+(clean551[1]?'T'+clean551[1]:(party551||event551?'C':'M'))+(party551?'-P'+party551:'')+(event551?'-E'+event551:'');
+              text='Hello! Please send me the menu\n#CI-'+mapped523+'-'+(party551||event551?(clean551[1]?'T'+clean551[1]:'C'):'M')+(party551?'-P'+party551:'')+(event551?'-E'+event551:'');
+            } else if(/^Hello! Please check me in\.\nTable: [A-Za-z0-9]{1,12}$/i.test(natural535)) {
+              text='Hello! Please check me in\n#CI-'+mapped523+'-T'+natural535.match(/Table: ([A-Za-z0-9]{1,12})$/i)[1];
             } else if(/^Hello! Please check me in for event /i.test(natural535)) {
               var label581=natural535.replace(/^Hello! Please check me in for event /i,'').replace(/\.$/,'').trim().toLowerCase();
               var matches581=bnxQrpEvents_(mapped523,false).filter(function(e){return bnxGgEventVisible545_(e,bnxGgPublicEventIds_(mapped523),bnxGgIst_('yyyy-MM-dd')) && String(e.title).trim().toLowerCase()===label581;});
