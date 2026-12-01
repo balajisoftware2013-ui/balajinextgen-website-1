@@ -772,13 +772,32 @@ function bnxGgWaSend_(cid, mobile, msg) {
   return { sent: false, error: String((j.error && (j.error.error_data && j.error.error_data.details || j.error.error_user_msg || j.error.message)) || ('Meta HTTP ' + res.getResponseCode())).slice(0, 300), code: j.error && j.error.code };
 }
 /* text + one link button (+ logo header). A logo WhatsApp cannot fetch → sent again without it. */
-function bnxGgCta_(cid, mobile, img, body, footer, btn, url) {
-  var it = { type: 'cta_url', body: { text: String(body).slice(0, 1024) }, action: { name: 'cta_url', parameters: { display_text: String(btn).slice(0, 20), url: url } } };
-  if (footer) it.footer = { text: String(footer).slice(0, 60) };
-  if (img) it.header = { type: 'image', image: { link: img } };
-  var r = bnxGgWaSend_(cid, mobile, { type: 'interactive', interactive: it });
-  if (!r.sent && it.header && /media|image|header|download|url/i.test(r.error || '')) { delete it.header; r = bnxGgWaSend_(cid, mobile, { type: 'interactive', interactive: it }); }
-  return r;
+function bnxWaImageUpload618_(cid,url) {
+  if(!/^https:\/\//i.test(url||'')) throw new Error('HTTPS image required');
+  var cache=CacheService.getScriptCache(), key='wa618_'+cid+'_'+Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,url));
+  var old=cache.get(key); if(old)return old;
+  var r=UrlFetchApp.fetch(url,{muteHttpExceptions:true,followRedirects:true});
+  var blob=r.getBlob(), mime=String(blob.getContentType()||'').split(';')[0].toLowerCase();
+  if(r.getResponseCode()!==200 || !/^(image\/jpeg|image\/png)$/.test(mime) || blob.getBytes().length>5*1024*1024)throw new Error('Image HTTP '+r.getResponseCode()+' MIME '+mime+' (JPEG/PNG up to 5 MB required)');
+  var token=bnxGgProp_('META_WA_TOKEN',cid), pid=bnxGgProp_('META_WA_PHONE_ID',cid);
+  if(!token||!/^\d{8,25}$/.test(String(pid)))throw new Error('Meta configuration missing');
+  var u=UrlFetchApp.fetch('https://graph.facebook.com/'+(bnxGgProp_('META_WA_VERSION',cid)||'v20.0')+'/'+pid+'/media',{method:'post',headers:{Authorization:'Bearer '+token},payload:{messaging_product:'whatsapp',type:mime,file:blob.setName(mime==='image/png'?'welcome.png':'welcome.jpg')},muteHttpExceptions:true});
+  var j=JSON.parse(u.getContentText()); if(!j.id)throw new Error('Meta media upload HTTP '+u.getResponseCode()+' code '+(j.error&&j.error.code||''));
+  cache.put(key,String(j.id),3600);return String(j.id);
+}
+function bnxGgCta_(cid,mobile,img,body,footer,btn,url){
+  var it={type:'cta_url',body:{text:String(body).slice(0,1024)},action:{name:'cta_url',parameters:{display_text:String(btn).slice(0,20),url:url}}};
+  if(footer)it.footer={text:String(footer).slice(0,60)};
+  var id='', r, imageSent=false;
+  if(img){try{id=bnxWaImageUpload618_(cid,img);it.header={type:'image',image:{id:id}};}catch(e){Logger.log('WA618 image upload '+cid+': '+String(e.message).slice(0,250));}}
+  if(id){r=bnxGgWaSend_(cid,mobile,{type:'interactive',interactive:it});if(r.sent)return r;
+    Logger.log('WA618 CTA image rejected '+cid+': '+r.error);
+    if(/media|image|header|parameter|unsupported|invalid/i.test(r.error||'')){var ir=bnxGgWaSend_(cid,mobile,{type:'image',image:{id:id}});imageSent=!!ir.sent;Logger.log('WA618 separate image '+cid+': '+(ir.sent?'accepted':ir.error));}else{return r;}
+  }
+  delete it.header;r=bnxGgWaSend_(cid,mobile,{type:'interactive',interactive:it});r.imageAccepted=imageSent;return r;
+}
+function RUN_BNX_WA_IMAGE_AUDIT_CL00010(){
+  [false,true].forEach(function(menu){try{var url=bnxQrImage614_('CL00010',menu,'');var id=bnxWaImageUpload618_('CL00010',url);Logger.log(JSON.stringify({menu:menu,url:url,mediaUploadAccepted:!!id}));}catch(e){Logger.log(JSON.stringify({menu:menu,error:e.message}));}});
 }
 function bnxGgMenuReply_(cid, mobile, name, q) {
   if (!q || !q.tableId || q.eventName || q.privateHint) return {sent:false,error:'Table menu requires a table QR'};
@@ -1866,4 +1885,4 @@ function RUN_V609_EVENT_CHECK(){
   Logger.log(JSON.stringify({build:'V609',success:!!(r&&r.success),error:r&&r.error,live:r&&r.events&&r.events.length,past:r&&r.pastEvents&&r.pastEvents.length,ms:Date.now()-t}));
 }
 
-function bnxQrImage614_(cid,menu,fallback){var c=bnxGgCfg_(cid),u=menu?c.waMenuImageUrl:c.waWelcomeImageUrl; if(/^https:\/\//i.test(u||''))return u; if(cid==='CL00010')return 'https://www.balajinextgen.in/assets/restaurants/CL00010/'+(menu?'interior.jpg':'welcome-banner.jpg'); return /^https:\/\//i.test(c.coverUrl||'')?c.coverUrl:fallback;}
+function bnxQrImage614_(cid,menu,fallback){var c=bnxGgCfg_(cid),u=menu?c.waMenuImageUrl:c.waWelcomeImageUrl; if(/^https:\/\//i.test(u||''))return u; if(cid==='CL00010')return 'https://www.balajinextgen.in/assets/restaurants/CL00010/'+(menu?'interior.jpg':'welcome-banner.jpg'); return /^https:\/\//i.test(c.coverUrl||'')?c.coverUrl:(fallback||'https://www.balajinextgen.in/assets/restaurants/default/welcome.jpg');}
