@@ -191,7 +191,7 @@ var GG_CFG_DEFAULT = {
   maxDays: 60, leadMin: 60, closedDays: '', areas: 'Indoor, Outdoor, Bar, Private dining', occasions: 'Birthday, Anniversary, Date night, Business, Party',
   ticketsOn: true, ticketHoldMin: 0, upiId: '', upiName: '', fbOn: true, fbLowAlert: 3, alertEmail: '', reviewUrl: '',
   tagline: '', about: '', hours: '', instagram: '', facebook: '', mapUrl: '', coverUrl: '', brandColor: '', menuOrderOn: false,
-  qrMenuMode: 'wa', waAutoMenu: true, waTodayEvents: true, waUpcomingEvents: true, waEventPoster: true, waMenuBook: true, waMarketing: false, waSmsFallback: false, waGreeting: true, waQrWelcome: true, siteUrl: '', waOrder: true, waCheckinText: '', waMenuBtn: '', waThanksText: '', waRateBtn: '', waThanksDelayMin: 30
+  waWelcomeImageUrl: '', waMenuImageUrl: '', waWelcomeText: '', waMenuText: '', qrMenuMode: 'wa', waAutoMenu: true, waTodayEvents: true, waUpcomingEvents: true, waEventPoster: true, waMenuBook: true, waMarketing: false, waSmsFallback: false, waGreeting: true, waQrWelcome: true, siteUrl: '', waOrder: true, waCheckinText: '', waMenuBtn: '', waThanksText: '', waRateBtn: '', waThanksDelayMin: 30
 };
 function bnxGgCfg_(cid) {
   var o = {}; try { o = JSON.parse(PropertiesService.getScriptProperties().getProperty('GG_CFG_' + cid) || '{}') || {}; } catch (e) { o = {}; }
@@ -791,9 +791,9 @@ function bnxGgMenuReply_(cid, mobile, name, q) {
   if(q.eventName){ try { var match=bnxQrpEvents_(cid,false).filter(function(e){return String(e.id)===q.eventName;})[0]; if(match && match.active!==false && !match.past) eventLabel=String(match.title||''); } catch(e){} }
   var first = bnxGgFirst_(name);
   var body = (first ? 'Hi ' + first + '! ' : '') + (cfg.waCheckinText || 'Welcome! Your table check-in is complete. We are delighted to serve you.')
-    + (q.tableId ? '\n\nTable ' + q.tableId : '') + (eventLabel ? '\nEvent: '+eventLabel : '') + (cfg.waOrder ? '\nOrder from your phone and pay by UPI — no waiting.' : '') + (br.name ? '\n\n' + br.name.toUpperCase() : '') + (cfg.waMenuBook ? '\nMenu book: '+site+'menu-book.html?c='+encodeURIComponent(cid)+'&table='+encodeURIComponent(q.tableId) : '');
+    + (q.tableId ? '\n\nTable ' + q.tableId : '') + (eventLabel ? '\nEvent: '+eventLabel : '') + (cfg.waOrder ? '\nOrder from your phone and pay by UPI — no waiting.' : '') + (br.name ? '\n\n' + br.name.toUpperCase() : '');
   var result=bnxGgCta_(cid, mobile, bnxQrImage614_(cid,true,br.logo), body, 'Powered by Balaji NextGen', cfg.waMenuBtn || 'Explore Menu', url);
-  if(!result.sent) result=bnxGgWaSend_(cid,mobile,{type:'text',text:{body:body+'\n\nMenu: '+url}});
+  if(!result.sent) Logger.log('Table CTA failed: '+result.error);
   return result;
 }
 /* "I have paid" from the QR menu → GUEST_PAYMENTS (CLAIMED). Staff confirm against the bank app in Growth Hub › Payments. */
@@ -1660,22 +1660,22 @@ function bnxGgQrReplyV2_(q,mobile,name,visitCount){
     var brand=bnxGgBrand_(cid), title=brand.name||'our restaurant';
     var url=site+'menu-scan.html?client='+encodeURIComponent(cid);
     var book=site+'menu-book.html?c='+encodeURIComponent(cid);
-    var message=title+' | Our Menu\nDiscover our food, drinks and chef specials.\n\nDigital Menu: '+url+'\nMenu Book: '+book;
+    var message=title+' | Our Menu\n'+(cfg.waMenuText||'Discover our food, drinks and chef specials.');
     var sent=bnxGgCta_(cid,mobile,bnxQrImage614_(cid,true,brand.logo),message,'Powered by Balaji NextGen','Explore Menu',url);
-    if(!sent.sent)sent=bnxGgWaSend_(cid,mobile,{type:'text',text:{body:message+'\n\nDigital Menu: '+url}});
+    if(!sent.sent)Logger.log('Menu CTA failed: '+sent.error);
     return sent;
   }
   if(q.tableId && !q.eventName){if(!cfg.waAutoMenu)return {sent:false,error:'Menu reply disabled'};return bnxGgMenuReply_(cid,mobile,name,q);}
   if(!cfg.waQrWelcome)return {sent:false,error:'Welcome disabled'};
-  var br=bnxGgBrand_(cid),body=(Number(visitCount)>1?'Welcome back to ':'Welcome to ')+(br.name||'our restaurant')+'!\n'+(name?'Hi '+bnxGgFirst_(name)+'! ':'')+'Your check-in is complete. Discover our menu, dining experience and upcoming events.';
+  var br=bnxGgBrand_(cid),body=(Number(visitCount)>1?'Welcome back to ':'Welcome to ')+(br.name||'our restaurant')+'!\n'+(name?'Hi '+bnxGgFirst_(name)+'! ':'')+(cfg.waWelcomeText||'Discover our menu, dining experience and upcoming events.');
   // Only explicitly allowlisted public event IDs may appear in WhatsApp.
-  var ids=bnxGgPublicEventIds_(cid);
-  var today=bnxGgIst_('yyyy-MM-dd'),events=[]; try { events=bnxQrpEvents_(cid,false).filter(function(e){return bnxGgEventVisible545_(e,ids,today);}); } catch(err) { Logger.log('WA event lookup failed: '+String(err.message||err)); if(q.eventName)return {sent:false,error:'Event validation unavailable'}; }
+  var ids=q.eventName?bnxGgPublicEventIds_(cid):[];
+  var today=bnxGgIst_('yyyy-MM-dd'),events=[]; try { if(q.eventName) events=bnxQrpEvents_(cid,false).filter(function(e){return bnxGgEventVisible545_(e,ids,today);}); } catch(err) { Logger.log('WA event lookup failed: '+String(err.message||err)); if(q.eventName)return {sent:false,error:'Event validation unavailable'}; }
   if(q.eventName){events=events.filter(function(e){return String(e.id)===q.eventName;}); if(!events.length)return bnx523Text_(cid,'91'+mobile,'Please contact restaurant staff to confirm your event invitation.');} else events=events.filter(function(e){return e.date===today?cfg.waTodayEvents:cfg.waUpcomingEvents;});
   events.sort(function(a,b){return String(a.date+' '+a.time).localeCompare(String(b.date+' '+b.time));});
   events.slice(0,8).forEach(function(e){body+='\n\n'+(e.date===today?'Today: ':'Upcoming: ')+e.title+' · '+e.date+' '+(e.time||'')+' '+(e.venue||'');});
-  var home=site+'restaurant-landing.html?client='+encodeURIComponent(cid); var dest=home+(q.eventName?'#events':'#home'); body+='\n\nOur Menu: '+site+'menu-scan.html?client='+encodeURIComponent(cid)+'\nBook a Table: '+home+'#reserve\nEvents: '+home+'#events'; var result=bnxGgCta_(cid,mobile,bnxQrImage614_(cid,false,br.logo),body,'Powered by Balaji NextGen',q.eventName?'Explore Events':'Explore Restaurant',dest);
-  if(!result.sent){ var reason=result.error; result=bnxGgWaSend_(cid,mobile,{type:'text',text:{body:body.slice(0,3000)+'\n\n'+dest}}); Logger.log('WA welcome CTA rejected: '+String(reason||'')+'; text fallback '+(result.sent?'accepted':String(result.error||''))); }
+  var home=site+'restaurant-landing.html?client='+encodeURIComponent(cid); var dest=home+(q.eventName?'#events':'#home'); var result=bnxGgCta_(cid,mobile,bnxQrImage614_(cid,false,br.logo),body,'Powered by Balaji NextGen',q.eventName?'Explore Events':'Explore Restaurant',dest);
+  if(!result.sent){ var reason=result.error; /* No raw URL fallback. */ Logger.log('WA welcome CTA rejected: '+String(reason||'')+'; text fallback '+(result.sent?'accepted':String(result.error||''))); }
   if(result.sent && cfg.waEventPoster) events.slice(0,3).forEach(function(e){if(/^https:\/\//i.test(String(e.posterImg||''))) {try {bnxGgWaSend_(cid,mobile,{type:'image',image:{link:e.posterImg,caption:String(e.title+' · '+e.date+' '+(e.time||'')).slice(0,500)}});}catch(err){Logger.log('Event poster failed: '+err.message);}}}); return result;
 }
 
@@ -1866,4 +1866,4 @@ function RUN_V609_EVENT_CHECK(){
   Logger.log(JSON.stringify({build:'V609',success:!!(r&&r.success),error:r&&r.error,live:r&&r.events&&r.events.length,past:r&&r.pastEvents&&r.pastEvents.length,ms:Date.now()-t}));
 }
 
-function bnxQrImage614_(cid,menu,fallback){ try { var d=bnxGgLanding_(cid), u=menu?((d.menu.popular||[]).filter(function(x){return /^https:\/\//i.test(x.imageUrl||"");})[0]||{}).imageUrl:d.info.coverUrl; return /^https:\/\//i.test(u||"")?u:fallback; }catch(e){return fallback;} }
+function bnxQrImage614_(cid,menu,fallback){var c=bnxGgCfg_(cid),u=menu?c.waMenuImageUrl:c.waWelcomeImageUrl; if(/^https:\/\//i.test(u||''))return u; if(cid==='CL00010')return 'https://www.balajinextgen.in/assets/restaurants/CL00010/'+(menu?'interior.jpg':'welcome-banner.jpg'); return /^https:\/\//i.test(c.coverUrl||'')?c.coverUrl:fallback;}
