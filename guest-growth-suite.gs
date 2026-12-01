@@ -150,6 +150,11 @@ function bnxGgTab_(cid, kind, name, head) {
   }
   return sh;
 }
+function bnxGgReadTab626_(cid, kind, name) {
+  var sh=bnxCrmSpreadsheet_(cid,kind,true).getSheetByName(name);
+  if(!sh) throw new Error('Missing '+name+' — initialize Guest Experience schema first');
+  return sh;
+}
 function bnxGgRows_(sh) {
   var last = sh.getLastRow(); if (last < 2) return [];
   var lc = sh.getLastColumn(), tz = (typeof bnxCrmSheetTz_ === 'function') ? bnxCrmSheetTz_(sh) : 'Asia/Kolkata';
@@ -661,16 +666,16 @@ function bnxGgEventVisible545_(e,ids,today){
  var date=bnxGgDate_(e.date); return !!date && date>=today;
 }
 function bnxGgEventsWithTickets_(cid, publicOnly) {
-  var evs = []; try { evs = bnxQrpEvents_(cid, false).filter(function (e) { return !(typeof bnxQrpIsCfg_ === 'function' && bnxQrpIsCfg_(e)); }); } catch (e) { Logger.log('events: ' + e.message); }
-  var cfg = bnxGgCfg_(cid), types = bnxGgTypes_(cid), bsh = bnxGgBookSh_(cid), rows = bnxGgRows_(bsh), sold = bnxGgSold_(cid, rows, cfg);
-  if(publicOnly){var approved=bnxGgPublicEventIds_(cid);evs=evs.filter(function(e){return bnxGgEventVisible545_(e,approved,bnxGgIst_('yyyy-MM-dd'));});}
+  var evs = bnxQrpEvents_(cid, false).filter(function (e) { return !(typeof bnxQrpIsCfg_ === 'function' && bnxQrpIsCfg_(e)); });
+  var cfg = bnxGgCfg_(cid), types = bnxGgTypes_(cid), bsh = bnxGgReadTab626_(cid, 'TRANSACTIONS', GG_TB_TAB), rows = bnxGgRows_(bsh), sold = bnxGgSold_(cid, rows, cfg);
+  var approved=bnxGgPublicEventIds_(cid); if(publicOnly){evs=evs.filter(function(e){return bnxGgEventVisible545_(e,approved,bnxGgIst_('yyyy-MM-dd'));});}
   return evs.map(function (e) {
     var t = types.filter(function (x) { return x.eventId === e.id && (!publicOnly || x.active); }).map(function (x) {
       var o = { typeId: x.typeId, name: x.name, price: x.price, qty: x.qty, maxPer: x.maxPer, left: Math.max(0, x.qty - (sold[x.typeId] || 0)), active: x.active, note: x.note };
       if (!publicOnly) o.sold = sold[x.typeId] || 0;
       return o; });
     var o = { id: e.id, title: e.title, date: e.date, time: e.time, venue: e.venue, description: e.description, posterImg: e.posterImg, posterThumb: e.posterThumb, videoUrl: e.videoUrl, tickets: t };
-    if (!publicOnly) { o.active = e.active; o.past = e.past; o.waPublicApproved = bnxGgPublicEventIds_(cid).indexOf(String(e.id)) >= 0; }
+    if (!publicOnly) { o.active = e.active; o.past = e.past; o.waPublicApproved = approved.indexOf(String(e.id)) >= 0; }
     return o;
   });
 }
@@ -772,13 +777,32 @@ function bnxGgWaSend_(cid, mobile, msg) {
   return { sent: false, error: String((j.error && (j.error.error_data && j.error.error_data.details || j.error.error_user_msg || j.error.message)) || ('Meta HTTP ' + res.getResponseCode())).slice(0, 300), code: j.error && j.error.code };
 }
 /* text + one link button (+ logo header). A logo WhatsApp cannot fetch → sent again without it. */
-function bnxGgCta_(cid, mobile, img, body, footer, btn, url) {
-  var it = { type: 'cta_url', body: { text: String(body).slice(0, 1024) }, action: { name: 'cta_url', parameters: { display_text: String(btn).slice(0, 20), url: url } } };
-  if (footer) it.footer = { text: String(footer).slice(0, 60) };
-  if (img) it.header = { type: 'image', image: { link: img } };
-  var r = bnxGgWaSend_(cid, mobile, { type: 'interactive', interactive: it });
-  if (!r.sent && it.header && /media|image|header|download|url/i.test(r.error || '')) { Logger.log('BNX media fallback '+cid+': '+String(r.error||'').slice(0,300)); delete it.header; r = bnxGgWaSend_(cid, mobile, { type: 'interactive', interactive: it }); }
-  return r;
+function bnxWaImageUpload618_(cid,url) {
+  if(!/^https:\/\//i.test(url||'')) throw new Error('HTTPS image required');
+  var cache=CacheService.getScriptCache(), key='wa618_'+cid+'_'+Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,url));
+  var old=cache.get(key); if(old)return old;
+  var r=UrlFetchApp.fetch(url,{muteHttpExceptions:true,followRedirects:true});
+  var blob=r.getBlob(), mime=String(blob.getContentType()||'').split(';')[0].toLowerCase();
+  if(r.getResponseCode()!==200 || !/^(image\/jpeg|image\/png)$/.test(mime) || blob.getBytes().length>5*1024*1024)throw new Error('Image HTTP '+r.getResponseCode()+' MIME '+mime+' (JPEG/PNG up to 5 MB required)');
+  var token=bnxGgProp_('META_WA_TOKEN',cid), pid=bnxGgProp_('META_WA_PHONE_ID',cid);
+  if(!token||!/^\d{8,25}$/.test(String(pid)))throw new Error('Meta configuration missing');
+  var u=UrlFetchApp.fetch('https://graph.facebook.com/'+(bnxGgProp_('META_WA_VERSION',cid)||'v20.0')+'/'+pid+'/media',{method:'post',headers:{Authorization:'Bearer '+token},payload:{messaging_product:'whatsapp',type:mime,file:blob.setName(mime==='image/png'?'welcome.png':'welcome.jpg')},muteHttpExceptions:true});
+  var j=JSON.parse(u.getContentText()); if(!j.id)throw new Error('Meta media upload HTTP '+u.getResponseCode()+' code '+(j.error&&j.error.code||''));
+  cache.put(key,String(j.id),3600);return String(j.id);
+}
+function bnxGgCta_(cid,mobile,img,body,footer,btn,url){
+  var it={type:'cta_url',body:{text:String(body).slice(0,1024)},action:{name:'cta_url',parameters:{display_text:String(btn).slice(0,20),url:url}}};
+  if(footer)it.footer={text:String(footer).slice(0,60)};
+  var id='', r, imageSent=false;
+  if(img){try{id=bnxWaImageUpload618_(cid,img);it.header={type:'image',image:{id:id}};}catch(e){Logger.log('WA618 image upload '+cid+': '+String(e.message).slice(0,250));}}
+  if(id){r=bnxGgWaSend_(cid,mobile,{type:'interactive',interactive:it});if(r.sent)return r;
+    Logger.log('WA618 CTA image rejected '+cid+': '+r.error);
+    if(/media|image|header|parameter|unsupported|invalid/i.test(r.error||'')){var ir=bnxGgWaSend_(cid,mobile,{type:'image',image:{id:id}});imageSent=!!ir.sent;Logger.log('WA618 separate image '+cid+': '+(ir.sent?'accepted':ir.error));}else{return r;}
+  }
+  delete it.header;r=bnxGgWaSend_(cid,mobile,{type:'interactive',interactive:it});r.imageAccepted=imageSent;return r;
+}
+function RUN_BNX_WA_IMAGE_AUDIT_CL00010(){
+  [false,true].forEach(function(menu){try{var url=bnxQrImage614_('CL00010',menu,'');var id=bnxWaImageUpload618_('CL00010',url);Logger.log(JSON.stringify({menu:menu,url:url,mediaUploadAccepted:!!id}));}catch(e){Logger.log(JSON.stringify({menu:menu,error:e.message}));}});
 }
 function bnxGgMenuReply_(cid, mobile, name, q) {
   if (!q || !q.tableId || q.eventName || q.privateHint) return {sent:false,error:'Table menu requires a table QR'};
@@ -888,8 +912,8 @@ function bnxGgPastPublicEvents599_(cid) {
   var ids=bnxGgPublicEventIds_(cid), today=bnxGgIst_('yyyy-MM-dd');
   return bnxQrpEvents_(cid,false).filter(function(e){
     var d=bnxGgDate_(e.date);
-    return d && d<today && ids.indexOf(String(e.id))>=0 && /^(true|yes|1|active)$/i.test(String(e.active)) && !/^(cancelled|canceled|draft|private)$/i.test(String(e.status||'')) && !(typeof bnxQrpIsCfg_==='function' && bnxQrpIsCfg_(e)) && !/^BNXCFG:/.test(String(e.description||''));
-  }).map(function(e){return {id:e.id,title:e.title,date:bnxGgDate_(e.date),time:e.time,venue:e.venue,description:e.description,posterImg:e.posterImg,posterThumb:e.posterThumb,past:true};});
+    return d && d<today && ids.indexOf(String(e.id))>=0 && (/^(true|yes|1|active)$/i.test(String(e.active)) || /^(completed|expired)$/i.test(String(e.status||''))) && !/^(cancelled|canceled|draft|private)$/i.test(String(e.status||'')) && !(typeof bnxQrpIsCfg_==='function' && bnxQrpIsCfg_(e)) && !/^BNXCFG:/.test(String(e.description||''));
+  }).map(function(e){return {id:e.id,title:e.title,date:bnxGgDate_(e.date),time:e.time,venue:e.venue,description:e.description,posterImg:e.posterImg,posterThumb:e.posterThumb,videoUrl:e.videoUrl,past:true};});
 }
 function bnxGgLanding_(cid) {
   var cache = CacheService.getScriptCache(), ck = 'gglanding_' + cid, hit = null;
@@ -916,7 +940,7 @@ function bnxGgLanding_(cid) {
   try { cache.put(ck, JSON.stringify(out), 60); } catch (e) {}
   return out;
 }
-function bnxGgClearLanding_(cid) { try { CacheService.getScriptCache().remove('gglanding_' + cid); if (typeof bnxMcClearPublicCache_ === 'function') bnxMcClearPublicCache_(cid); } catch (e) {} }
+function bnxGgClearLanding_(cid) { try { CacheService.getScriptCache().removeAll(['gglanding_' + cid,'ggfast626_'+cid+'_'+bnxGgIst_('yyyyMMdd')]); if (typeof bnxMcClearPublicCache_ === 'function') bnxMcClearPublicCache_(cid); } catch (e) {} }
 
 /* ═════════════════════════════════════════════════════════════════════════════════════════════════════════
    PUBLIC DISPATCH  (GET ?action=GUEST_CHECKIN&mode=…)  — returns null when the mode is not ours
@@ -1232,7 +1256,7 @@ function bnxGgHub_(action, b) {
     case 'WA_SEND': return waSend_(b);
 
     case 'GG_WA_MONITOR': { var denied = bnxGgAuth_(b); if (denied) return denied; return {success:true,data:bnxWaMonitor517_(cid)}; }
-    case 'GG_CFG_GET': return { success: true, data: { cfg: bnxGgCfg_(cid), wa: bnxGgWaState_(cid), build: BNX_GG_BUILD, name: bnxGgBrand_(cid).name } };
+    case 'GG_CFG_GET': return { success: true, data: { cfg: bnxGgCfg_(cid), wa: b.fastBoot === true ? {} : bnxGgWaState_(cid), build: BNX_GG_BUILD, name: bnxGgBrand_(cid).name } };
     case 'GG_CFG_SAVE': { if(b.cfg && b.cfg.qrMenuMode!==undefined){var t581=String(b.sessionToken||'').trim(),u581=null;if(t581 && !CacheService.getScriptCache().get('sessrev_'+t581) && typeof bnxVerifySessionUncached_==='function')u581=bnxVerifySessionUncached_(t581,cid);if(!u581||u581.__transient||String(u581.CLIENT_ID||'')!==cid||!/^(ADMIN|OWNER|MANAGER|SUPER_ADMIN)$/.test(String(u581.ROLE||'').toUpperCase()))return {success:false,error:'Verified management session required to change QR routing'};} var c = bnxGgCfgSave_(cid, b.cfg || {}); bnxGgClearLanding_(cid); return { success: true, data: c }; }
     case 'GG_OVERVIEW': return { success: true, data: bnxGgOverview_(cid) };
 
@@ -1282,7 +1306,7 @@ function bnxGgHub_(action, b) {
     }
     case 'GG_TICKET_TYPES_SAVE': return bnxGgTypesSave_(cid, b);
     case 'GG_TICKETS_LIST': {
-      var bs = bnxGgBookSh_(cid), br = bnxGgRows_(bs); bnxGgSold_(cid, br, bnxGgCfg_(cid)); bnxGgExpireWrite_(bs, br);
+      var bs = bnxGgReadTab626_(cid, 'TRANSACTIONS', GG_TB_TAB), br = bnxGgRows_(bs); bnxGgSold_(cid, br, bnxGgCfg_(cid)); /* V625: list is read-only; expiry persisted by existing mutation paths. */
       if (b.eventId) br = br.filter(function (x) { return String(x.EVENT_ID) === String(b.eventId); });
       return { success: true, data: br.reverse().slice(0, 3000).map(bnxGgStrip_) };
     }
@@ -1847,19 +1871,21 @@ function bnx583OutLog_(cid, mobile, msg, result) {
 
 /* V609: read-only public event feed, one event scan. */
 function bnxGgFastEvents609_(cid) {
+  var cache=CacheService.getScriptCache(), key="ggfast626_"+cid+"_"+bnxGgIst_("yyyyMMdd");
+  try { var hit=cache.get(key); if(hit)return JSON.parse(hit); }catch(ignore){}
   var ids=bnxGgPublicEventIds_(cid), today=bnxGgIst_('yyyy-MM-dd');
   var rows=bnxQrpEvents_(cid,false), live=[], past=[];
   if(!Array.isArray(rows)) throw new Error('Event list unavailable');
   rows.forEach(function(e){
-    if(!e || ids.indexOf(String(e.id))<0 || !/^(true|yes|1|active)$/i.test(String(e.active))) return;
+    if(!e || ids.indexOf(String(e.id))<0 || (!/^(true|yes|1|active)$/i.test(String(e.active)) && !/^(completed|expired)$/i.test(String(e.status||'')))) return;
     if(/^(cancelled|canceled|draft|private)$/i.test(String(e.status||'').trim())) return;
     if((typeof bnxQrpIsCfg_==='function' && bnxQrpIsCfg_(e)) || /^BNXCFG:/.test(String(e.description||'')) || /GUEST SCREEN SETTINGS/.test(String(e.title||''))) return;
     var d=bnxGgDate_(e.date); if(!d)return;
-    var card={id:e.id,title:e.title,date:d,time:e.time,venue:e.venue,description:e.description,posterImg:e.posterImg,posterThumb:e.posterThumb};
+    var card={id:e.id,title:e.title,date:d,time:e.time,venue:e.venue,description:e.description,posterImg:e.posterImg,posterThumb:e.posterThumb,videoUrl:e.videoUrl};
     if(d<today){card.past=true;past.push(card);} else if(bnxGgEventVisible545_(e,ids,today))live.push(card);
   });
   live.sort(function(a,b){return a.date.localeCompare(b.date);});past.sort(function(a,b){return b.date.localeCompare(a.date);});
-  return {success:true,mode:'EVENTS_FAST',clientId:cid,build:'V609',events:live,pastEvents:past};
+  var out={success:true,mode:'EVENTS_FAST',clientId:cid,build:'V626',events:live,pastEvents:past}; try{cache.put(key,JSON.stringify(out),30);}catch(ignore){} return out;
 }
 function RUN_V609_EVENT_CHECK(){
   var t=Date.now(), r=bnxGgPublic_({clientId:'CL00010',mode:'EVENTS_FAST'});
