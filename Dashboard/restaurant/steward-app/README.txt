@@ -1,20 +1,5 @@
-BNX STEWARD PRINTER — iPHONE APP (source)
-
-An iPhone app can only be built on a Mac with Xcode. There is no way around this.
-
-On a Mac:
-1. Install Xcode (App Store) and XcodeGen:   brew install xcodegen
-2. In this folder run:   xcodegen
-3. Open BNXStewardPrinter.xcodeproj, select your Apple ID under Signing & Capabilities
-   (Targets -> BNXStewardPrinter -> Team).
-4. Plug in an iPhone and press Run.
-
-Giving it to stewards:
-- Free Apple ID: the app stops working after 7 days and must be re-installed. Only for testing.
-- Apple Developer Program (about USD 99 / year): upload to TestFlight and invite each steward
-  by email. This is the practical way to put it on many iPhones.
-
-First print: iPhone asks "Allow BNX Steward Printer to find devices on your local network?"
--> tap Allow. Without it, printing fails.
-
-To open a different page, edit START_URL / ALLOWED_HOST at the top of App.swift.
+V674 targeted mobile performance patch
+Replace steward-mobile.html in its existing Netlify directory. Do not clear browser storage or pending queues.
+Changes: background read concurrency reduced; table/KOT refresh throttle 8s; live table/order/print status not cached; forced refresh bypasses governor cache; only explicit successful responses cached. Existing write/print and offline paths retained.
+Test on staging first: login, menu, two stewards same table, KOT save/retry/print, transfer, offline/reconnect, session expiry. Roll back HTML if any regression. No backend changes. Only modified scripts syntax checked; no live test.
+Android release: existing PWA can be packaged as a Trusted Web Activity using Bubblewrap or PWABuilder after verifying deployed manifest, icons, HTTPS and service worker. Proposed package in.balajinextgen.happyserve (confirm before signing). Configure Digital Asset Links with actual Play app signing SHA-256 certificate, create signed AAB, complete Play Console privacy/data safety, testing and review. No AAB or APK included; signing and Play account required. Test printer routing on Android; desktop QZ Tray is not an Android print service.
