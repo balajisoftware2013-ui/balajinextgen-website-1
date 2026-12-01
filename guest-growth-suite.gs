@@ -812,8 +812,8 @@ function bnxGgMenuReply_(cid, mobile, name, q) {
   if (!mobile) return { sent: false, error: 'no mobile' };
   var site = bnxGgSite_(cid); if (!site) return { sent: false, error: 'Growth Hub › Settings › Website folder (siteUrl) not set' };
   var cfg = bnxGgCfg_(cid), br = bnxGgBrand_(cid), tok = bnxGgTokNew_(cid, mobile, name, q.tableId, 'MENU');
-  var url = site + 'restaurant-menu.html?client=' + encodeURIComponent(cid) + (q.tableId ? '&table=' + encodeURIComponent(q.tableId) : '')
-    + '&menus=food,bar,cocktail' + (cfg.waOrder ? '&order=1' : '') + '&wt=' + tok;
+  var url = site + 'menu-scan.html?client=' + encodeURIComponent(cid) + (q.tableId ? '&table=' + encodeURIComponent(q.tableId) : '')
+    + '&menus=food,bar,cocktail' + (cfg.waOrder ? '&order=1' : '') + '&wt=' + encodeURIComponent(tok);
   var eventLabel = '';
   if(q.eventName){ try { var match=bnxQrpEvents_(cid,false).filter(function(e){return String(e.id)===q.eventName;})[0]; if(match && match.active!==false && !match.past) eventLabel=String(match.title||''); } catch(e){} }
   var first = bnxGgFirst_(name);
