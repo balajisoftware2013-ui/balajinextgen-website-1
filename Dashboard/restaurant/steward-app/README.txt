@@ -1,5 +1,7 @@
-V674 targeted mobile performance patch
-Replace steward-mobile.html in its existing Netlify directory. Do not clear browser storage or pending queues.
-Changes: background read concurrency reduced; table/KOT refresh throttle 8s; live table/order/print status not cached; forced refresh bypasses governor cache; only explicit successful responses cached. Existing write/print and offline paths retained.
-Test on staging first: login, menu, two stewards same table, KOT save/retry/print, transfer, offline/reconnect, session expiry. Roll back HTML if any regression. No backend changes. Only modified scripts syntax checked; no live test.
-Android release: existing PWA can be packaged as a Trusted Web Activity using Bubblewrap or PWABuilder after verifying deployed manifest, icons, HTTPS and service worker. Proposed package in.balajinextgen.happyserve (confirm before signing). Configure Digital Asset Links with actual Play app signing SHA-256 certificate, create signed AAB, complete Play Console privacy/data safety, testing and review. No AAB or APK included; signing and Play account required. Test printer routing on Android; desktop QZ Tray is not an Android print service.
+V675 launch preparation (not an Android build)
+1. Deploy manifest and both PNGs beside the V674 steward-mobile.html. Keep existing service worker unchanged. Verify exact live HTTPS URL and manifest in Chrome DevTools.
+2. Use https://www.pwabuilder.com/ or Bubblewrap to package that verified URL. Set package in.balajinextgen.happyserve. Keep signing keys private.
+3. In Play Console create app and obtain Play app signing SHA-256. Replace placeholder in assetlinks.example.json and deploy as /.well-known/assetlinks.json on exact launch origin; merge existing entries.
+4. Build signed AAB with current Play target API requirements. Test login, offline recovery, duplicate order prevention, KOT printers, back navigation and external links on Android.
+5. Complete privacy policy, data safety, app access reviewer credentials, testing and release requirements in Play Console.
+Icons are upscaled from existing embedded 167px icon; replace with original high-resolution artwork before production if needed. No AAB, signing key, live deployment or device tests included.
