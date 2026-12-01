@@ -16497,7 +16497,7 @@ function RUN_22_InstallSpeedWarmup(){
  ScriptApp.getProjectTriggers().forEach(function(t){if(t.getHandlerFunction()==='bnxWarm_')ScriptApp.deleteTrigger(t);});
  ScriptApp.newTrigger('bnxWarm_').timeBased().everyMinutes(5).create();Logger.log('Speed warm-up installed.');
 }
-function bnxWarm_(){const today=bnxBusinessDateKey_();bnxIgcClients_().forEach(function(cid){try{const s={CLIENT_ID:cid,ROLE:'SYSTEM',USER_ID:'WARMUP'};bnxGetClientDbIds_(cid);bnxListBills(s,{FROM_DATE:today,TO_DATE:today,SUMMARY_ONLY:true});}catch(e){console.warn('[warm] '+cid+' '+e.message);}});}
+function bnxWarm_(){Logger.log('[V682] Optional bill warmup paused to reduce background load.');}
 
 /* Resolve payment foreign keys from the client's master, never invent IDs. */
 var BNX_CAPTURE26_MODES_={};
@@ -19088,3 +19088,10 @@ function bnxV585CacheWrite_(key, json, ttl) {
     bnxBigCachePut_(key,packed,ttl);
   } catch(e) {}
 }
+
+// V682: owner-operated audit; no trigger deletion or business writes.
+function RUN_682_TriggerAudit(){
+ var counts={}; var rows=ScriptApp.getProjectTriggers().map(function(t){var k=t.getHandlerFunction()+' | '+String(t.getEventType())+' | '+String(t.getTriggerSourceId()||'');counts[k]=(counts[k]||0)+1;return {handler:t.getHandlerFunction(),event:String(t.getEventType()),source:String(t.getTriggerSourceId()||''),id:t.getUniqueId()};});
+ Logger.log(JSON.stringify({build:'V682',triggers:rows,groups:counts,note:'Counts are candidates only; different schedules may be intentional. Only current owner triggers visible.'}));
+}
+function RUN_682_PauseOptionalWarmup(){var n=0;ScriptApp.getProjectTriggers().forEach(function(t){if(t.getHandlerFunction()==='bnxWarm_'&&t.getEventType()===ScriptApp.EventType.CLOCK){ScriptApp.deleteTrigger(t);n++;}});Logger.log('[V682] Optional warmup triggers removed: '+n);}
