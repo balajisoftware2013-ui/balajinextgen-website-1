@@ -737,7 +737,7 @@ function bnxGgBrand_(cid) {
   var i = {}; try { i = bnxGgLanding_(cid).info || {}; } catch (e) {}
   var u = String(i.logoUrl || ''), m = u.match(/(?:\/d\/|[?&]id=)([\w-]{10,})/);
   if (m && /drive\.google|docs\.google/.test(u)) u = 'https://lh3.googleusercontent.com/d/' + m[1] + '=w800';
-  return { name: String(i.name || bnxGgProp_('RESTAURANT_NAME', cid) || ''), logo: /^https:\/\//i.test(u) ? u : '' };
+  return { name: String(i.name || bnxGgProp_('RESTAURANT_NAME', cid) || (cid==='CL00010'?'Hashtag Siliguri':'')), logo: /^https:\/\//i.test(u) ? u : '' };
 }
 function bnxGgFirst_(n) { return String(n || '').trim().split(/\s+/)[0] || ''; }
 function bnxGgRs_(n) { return '₹' + Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 }); }
@@ -760,7 +760,7 @@ function bnxGgTokGet_(p) {
     if (!rec.dev && dev) { rec.dev = dev; cache.put('ggtok_' + tok, JSON.stringify(rec), 21600); }
     var cfg = bnxGgCfg_(cid);
     out.known = true; out.mobile = rec.m; out.customerName = rec.n; out.tableId = rec.t;
-    out.canOrder = !!cfg.waOrder; out.upiId = cfg.upiId || ''; out.upiName = cfg.upiName || bnxGgProp_('RESTAURANT_NAME', cid) || '';
+    out.canOrder = !!cfg.waOrder; out.upiId = cfg.upiId || ''; out.upiName = cfg.upiName || bnxGgProp_('RESTAURANT_NAME', cid) || (cid==='CL00010'?'Hashtag Siliguri':'');
     try { var gs = bnxCrmSheet_(CRM_SHEET, CRM_HEAD, cid, true), gr = bnxCrmFind_(gs, rec.m, cid);
       if (gr) { var go = bnxCrmRowObj_(gs, gr); out.crn = String(go.CRN || ''); out.points = Number(go.POINTS || 0); out.visitCount = Number(go.VISIT_COUNT || 1); if (!out.customerName) out.customerName = String(go.NAME || ''); } } catch (e) {}
     return out;
@@ -810,14 +810,14 @@ function bnxGgMenuReply_(cid, mobile, name, q) {
   if (!mobile) return { sent: false, error: 'no mobile' };
   var site = bnxGgSite_(cid); if (!site) return { sent: false, error: 'Growth Hub › Settings › Website folder (siteUrl) not set' };
   var cfg = bnxGgCfg_(cid), br = bnxGgBrand_(cid), tok = bnxGgTokNew_(cid, mobile, name, q.tableId, 'MENU');
-  var url = site + 'menu-scan.html?client=' + encodeURIComponent(cid) + (q.tableId ? '&table=' + encodeURIComponent(q.tableId) : '')
+  var url = site + 'restaurant-menu.html?client=' + encodeURIComponent(cid) + (q.tableId ? '&table=' + encodeURIComponent(q.tableId) : '')
     + '&menus=food,bar,cocktail' + (cfg.waOrder ? '&order=1' : '') + '&wt=' + tok;
   var eventLabel = '';
   if(q.eventName){ try { var match=bnxQrpEvents_(cid,false).filter(function(e){return String(e.id)===q.eventName;})[0]; if(match && match.active!==false && !match.past) eventLabel=String(match.title||''); } catch(e){} }
   var first = bnxGgFirst_(name);
   var body = (first ? 'Hi ' + first + '! ' : '') + (cfg.waCheckinText || 'Welcome! Your table check-in is complete. We are delighted to serve you.')
     + (q.tableId ? '\n\nTable ' + q.tableId : '') + (eventLabel ? '\nEvent: '+eventLabel : '') + (cfg.waOrder ? '\nOrder from your phone and pay by UPI — no waiting.' : '') + (br.name ? '\n\n' + br.name.toUpperCase() : '');
-  var result=bnxGgCta_(cid, mobile, bnxQrImage614_(cid,true,br.logo), body, 'Powered by Balaji NextGen', cfg.waMenuBtn || 'Explore Menu', url);
+  var result=bnxGgCta_(cid, mobile, bnxQrImage614_(cid,true,br.logo,'table'), body, 'Powered by Balaji NextGen', cfg.waMenuBtn || 'Explore Menu', url);
   if(!result.sent) Logger.log('Table CTA failed: '+result.error);
   return result;
 }
@@ -926,7 +926,7 @@ function bnxGgLanding_(cid) {
     .map(function (i) { return { name: i.name, price: i.price, veg: i.veg, imageUrl: i.imageUrl, category: i.category }; });
   var cats = {}; (pub.food || []).forEach(function (i) { cats[i.category] = (cats[i.category] || 0) + 1; });
   var out = { success: true, mode: 'LANDING', clientId: cid,
-    info: { name: info.name || bnxGgProp_('RESTAURANT_NAME', cid) || '', logoUrl: info.logoUrl || '', phone: info.phone || '', whatsapp: info.whatsapp || '', address: info.address || '',
+    info: { name: info.name || bnxGgProp_('RESTAURANT_NAME', cid) || (cid==='CL00010'?'Hashtag Siliguri':''), logoUrl: info.logoUrl || '', phone: info.phone || '', whatsapp: info.whatsapp || '', address: info.address || '',
       tagline: cfg.tagline, about: cfg.about, hours: cfg.hours, instagram: cfg.instagram, facebook: cfg.facebook, mapUrl: cfg.mapUrl, coverUrl: cfg.coverUrl,
       brandColor: cfg.brandColor, reviewUrl: cfg.reviewUrl || bnxGgProp_('GOOGLE_REVIEW_URL', cid) || '' },
     menu: { cards: (pub.cards || []).map(function (c) { return { type: c.cardType, name: c.name, url: c.fileUrl }; }), popular: popular,
@@ -976,7 +976,7 @@ function bnxGgPublic_(p) {
       case 'TICKET_BOOK': out = bnxGgTicketBook_(p); break;
       case 'TICKET_STATUS': out = bnxGgTicketStatus_(p); break;
       case 'WA_TOKEN': out = bnxGgTokGet_(p); break;
-      case 'PAY_INFO': { var pc = bnxGgCfg_(cid); out = { success: true, upiId: pc.upiId || '', upiName: pc.upiName || bnxGgProp_('RESTAURANT_NAME', cid) || '' }; break; }
+      case 'PAY_INFO': { var pc = bnxGgCfg_(cid); out = { success: true, upiId: pc.upiId || '', upiName: pc.upiName || bnxGgProp_('RESTAURANT_NAME', cid) || (cid==='CL00010'?'Hashtag Siliguri':'') }; break; }
       case 'PAY_CLAIM': out = bnxGgPayClaim_(p); break;
       case 'FEEDBACK':
         if (!bnxGgCfg_(cid).fbOn) { out = { success: false, error: 'Feedback is switched off' }; break; }
@@ -1053,7 +1053,7 @@ function bnxGgAudience_(cid, f) {
 function bnxGgFill_(tpl, g, cid) {
   var first = String(g.name || '').trim().split(/\s+/)[0] || 'Guest';
   return String(tpl == null ? '' : tpl).replace(/\{first\}|\{name\}/gi, first).replace(/\{fullname\}/gi, g.name || 'Guest').replace(/\{crn\}/gi, g.crn || '-')
-    .replace(/\{points\}/gi, String(g.points || 0)).replace(/\{visits\}/gi, String(g.visits || 0)).replace(/\{restaurant\}/gi, bnxGgProp_('RESTAURANT_NAME', cid) || '');
+    .replace(/\{points\}/gi, String(g.points || 0)).replace(/\{visits\}/gi, String(g.visits || 0)).replace(/\{restaurant\}/gi, bnxGgProp_('RESTAURANT_NAME', cid) || (cid==='CL00010'?'Hashtag Siliguri':''));
 }
 function bnxGgTemplates_(cid) {
   var pr = function (k) { return bnxGgProp_(k, cid); }, waba = pr('META_WA_WABA_ID'), token = pr('META_WA_TOKEN');
@@ -1368,7 +1368,7 @@ function bnxGgResvSet_(cid, b, who) {
   } finally { lock.release(); }
   var out = { success: true, reqId: f.r.REQ_ID, status: st || f.r.STATUS };
   if (bnxGgBool_(b.notify, false) && /^(CONFIRMED|DECLINED)$/.test(st)) {
-    var rn = bnxGgProp_('RESTAURANT_NAME', cid) || '', first = String(f.r.NAME || 'Guest').split(' ')[0];
+    var rn = bnxGgProp_('RESTAURANT_NAME', cid) || (cid==='CL00010'?'Hashtag Siliguri':''), first = String(f.r.NAME || 'Guest').split(' ')[0];
     var nice = Utilities.formatDate(Utilities.parseDate(String(f.r.DATE) + ' 12:00', 'Asia/Kolkata', 'yyyy-MM-dd HH:mm'), 'Asia/Kolkata', 'EEE d MMM');
     var text = st === 'CONFIRMED' ? ('✅ Hi ' + first + ', your table at ' + rn + ' is confirmed for ' + nice + ' at ' + f.r.TIME + ' · ' + f.r.PAX + ' guest(s).' + (upd.TABLE_NAME ? ' Table: ' + upd.TABLE_NAME + '.' : '') + ' See you soon!')
       : ('Hi ' + first + ', sorry — we cannot take your booking for ' + nice + ' at ' + f.r.TIME + '. Please call us and we will find another time.');
@@ -1893,7 +1893,7 @@ function RUN_V609_EVENT_CHECK(){
   Logger.log(JSON.stringify({build:'V609',success:!!(r&&r.success),error:r&&r.error,live:r&&r.events&&r.events.length,past:r&&r.pastEvents&&r.pastEvents.length,ms:Date.now()-t}));
 }
 
-function bnxQrImage614_(cid,menu,fallback){var c=bnxGgCfg_(cid),u=menu?c.waMenuImageUrl:c.waWelcomeImageUrl; if(/^https:\/\//i.test(u||''))return u; if(cid==='CL00010')return 'https://www.balajinextgen.in/assets/restaurants/CL00010/'+(menu?'interior.jpg':'welcome-banner.jpg'); return /^https:\/\//i.test(c.coverUrl||'')?c.coverUrl:(fallback||'https://www.balajinextgen.in/assets/restaurants/default/welcome.jpg');}
+function bnxQrImage614_(cid,menu,fallback,kind){if(kind==='table'&&cid==='CL00010')return 'https://www.balajinextgen.in/assets/restaurants/CL00010/qr-table.jpg';var c=bnxGgCfg_(cid),u=menu?c.waMenuImageUrl:c.waWelcomeImageUrl; if(/^https:\/\//i.test(u||''))return u; if(cid==='CL00010')return 'https://www.balajinextgen.in/assets/restaurants/CL00010/'+(menu?'qr-menu.jpg':'qr-welcome.jpg'); return /^https:\/\//i.test(c.coverUrl||'')?c.coverUrl:(fallback||'https://www.balajinextgen.in/assets/restaurants/default/welcome.jpg');}
 
 function bnxGgPastEligible632_(e){var d=bnxGgDate_(e.date);return !!d && d<bnxGgIst_('yyyy-MM-dd') && !/^(cancelled|canceled|draft|private)$/i.test(String(e.status||'').trim()) && !(typeof bnxQrpIsCfg_==='function'&&bnxQrpIsCfg_(e)) && !/^BNXCFG:/.test(String(e.description||''));}
 function RUN_V632_Publish_CL00010_History(){
