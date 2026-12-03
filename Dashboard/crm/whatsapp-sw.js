@@ -1,4 +1,12 @@
-self.addEventListener('install',e=>e.waitUntil(self.skipWaiting()));
-self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));
-// Network-only: do not serve stale login or inbox pages.
-self.addEventListener('fetch',e=>{if(e.request.mode==='navigate'&&new URL(e.request.url).origin===self.location.origin)e.respondWith(fetch(e.request,{cache:'no-store'}));});
+/* WhatsApp CRM service worker: makes the inbox installable and opens the inbox when a new-message alert is tapped.
+   No caching of pages or API answers, so the inbox always shows live data. */
+self.addEventListener('install', function () { self.skipWaiting(); });
+self.addEventListener('activate', function (e) { e.waitUntil(self.clients.claim()); });
+self.addEventListener('fetch', function () { /* network only */ });
+self.addEventListener('notificationclick', function (e) {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (list) {
+    for (var i = 0; i < list.length; i++) { if (/whatsapp-inbox\.html/.test(list[i].url)) return list[i].focus(); }
+    return self.clients.openWindow('./whatsapp-inbox.html');
+  }));
+});
