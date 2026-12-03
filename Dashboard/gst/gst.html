@@ -2,6 +2,100 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<script id="gst-store-20261203">/* ═══ 2026-12-03 Many clients on one computer — no "device storage full" ═══
+   Each client's workpaper (bnx_gst_workflow_v3_<client>_<GSTIN> and its _v4 part) is now kept in the browser's large
+   database (IndexedDB, hundreds of MB) as well as the small 5 MB store. The open client stays in the small store; when it is
+   full, other clients are moved out of it (they stay safe in the database and load again when you open them).
+   Nothing leaves this computer. Backup / restore of all clients is in Client Manager. */
+(function () {
+  "use strict";
+  var RE = /^bnx_gst_workflow_v3_/, MEM = {}, DONE = {}, ready = false, missed = {}, DB = null, LSP = Storage.prototype;
+  var oGet = LSP.getItem, oSet = LSP.setItem, oRem = LSP.removeItem;
+  function open() {
+    return new Promise(function (ok, bad) {
+      if (DB) return ok(DB); if (!window.indexedDB) return bad(Error("no IndexedDB"));
+      var r = indexedDB.open("bnx_gst_store", 1);
+      r.onupgradeneeded = function () { r.result.createObjectStore("kv"); };
+      r.onsuccess = function () { DB = r.result; ok(DB); }; r.onerror = function () { bad(r.error); };
+    });
+  }
+  function tx(mode, fn) { return open().then(function (db) { return new Promise(function (ok, bad) { var t = db.transaction("kv", mode), st = t.objectStore("kv"), res = fn(st); t.oncomplete = function () { ok(res); }; t.onerror = function () { bad(t.error); }; }); }); }
+  var PENDING = 0;
+  window.addEventListener("beforeunload", function (e) { if (PENDING > 0) { e.preventDefault(); e.returnValue = "GST data is still being saved — wait a second."; return e.returnValue; } });
+  function put(k, v) { PENDING++; return tx("readwrite", function (st) { st.put(v, k); }).then(function () { PENDING--; DONE[k] = v; return true; }, function (e) { PENDING--; console.warn("[gst store]", e); return false; }); }
+  function del(k) { return tx("readwrite", function (st) { st.delete(k); }).catch(function () {}); }
+  function isLS(s) { try { return s === window.localStorage; } catch (e) { return false; } }
+  function current() { try { return GST && GST.client ? "bnx_gst_workflow_v3_" + GST.client.clientId + "_" + GST.client.gstin : ""; } catch (e) { return ""; } }
+  function evict(keep) {
+    var n = 0;
+    for (var i = localStorage.length - 1; i >= 0; i--) { var k = localStorage.key(i); if (k && RE.test(k) && k.indexOf(keep) !== 0 && MEM[k] != null && DONE[k] === MEM[k]) {   /* only clients already safe in the database */ oRem.call(localStorage, k); n++; } }
+    return n;
+  }
+  LSP.setItem = function (k, v) {
+    if (!isLS(this) || !RE.test(String(k))) return oSet.apply(this, arguments);
+    v = String(v); MEM[k] = v; var saved = put(k, v), self = this;
+    try { return oSet.call(this, k, v); }
+    catch (e) {
+      if (!/quota/i.test(e.name + e.message)) throw e;
+      evict(current() || String(k).replace(/_v4$/, ""));
+      try { return oSet.call(this, k, v); } catch (e2) {
+        /* the older copy stays in the small store until the new one is safely in the database, then it is removed */
+        saved.then(function (ok) { if (ok && MEM[k] === v) { try { oRem.call(self, k); } catch (e3) {} } });
+      }
+    }
+  };
+  LSP.getItem = function (k) {
+    var v = oGet.apply(this, arguments);
+    if (v != null || !isLS(this) || !RE.test(String(k))) return v;
+    if (MEM[k] != null) return MEM[k];
+    if (!ready) missed[k] = 1;
+    return null;
+  };
+  LSP.removeItem = function (k) {
+    if (isLS(this) && RE.test(String(k))) { delete MEM[k]; del(k); }
+    return oRem.apply(this, arguments);
+  };
+  /* load every client's workpaper from the database; copy old ones from the small store the first time */
+  window.bnxGstStoreReady = tx("readonly", function (st) { return { keys: st.getAllKeys(), vals: st.getAll() }; }).then(function (r) {
+    var ks = r.keys.result || [], vs = r.vals.result || [];
+    ks.forEach(function (k, i) { if (typeof vs[i] === "string") { MEM[k] = vs[i]; DONE[k] = vs[i]; } });
+    for (var i = 0; i < localStorage.length; i++) { var k = localStorage.key(i); if (k && RE.test(k)) { var v = oGet.call(localStorage, k); if (v != null && MEM[k] !== v) { MEM[k] = v; put(k, v); } } }
+  }).catch(function (e) { console.warn("[gst store] database not available — using the small store only", e); }).then(function () {
+    ready = true;
+    var cur = current();
+    if (cur && (missed[cur] || missed[cur + "_v4"]) && MEM[cur] != null) {   /* the open client was asked for before the database was read */
+      try { if (window.G4 && G4.silentRestore) { G4.silentRestore(); if (typeof drawGST === "function") drawGST(); } } catch (e) {}
+    }
+  });
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
+
+  /* helpers for Client Manager */
+  window.bnxGstStore = {
+    info: function (cid, gstin) {
+      var k = "bnx_gst_workflow_v3_" + cid + "_" + gstin, v = MEM[k] != null ? MEM[k] : oGet.call(localStorage, k), v4 = MEM[k + "_v4"] != null ? MEM[k + "_v4"] : oGet.call(localStorage, k + "_v4");
+      if (v == null && v4 == null) return null;
+      var o = { bytes: (v || "").length + (v4 || "").length, sales: 0, books: 0, b2b: 0, months: {}, filed: 0 };
+      try { var d = JSON.parse(v || "{}"); o.sales = (d.sales || []).length; o.books = (d.books || []).length; o.b2b = (d.portal2b || []).length;
+        (d.sales || []).concat(d.books || [], d.portal2b || []).forEach(function (r) { var p = String(r.period || r.date || r.invDate || r.INVOICE_DATE || "").slice(0, 7); if (/^\d{4}-\d{2}$/.test(p)) o.months[p] = 1; }); } catch (e) {}
+      try { var d4 = JSON.parse(v4 || "{}"); o.filed = Object.keys(d4.filed3b || {}).length + Object.keys(d4.filed1 || {}).length; } catch (e) {}
+      return o;
+    },
+    estimate: function () { return navigator.storage && navigator.storage.estimate ? navigator.storage.estimate() : Promise.resolve(null); },
+    backup: function () {
+      var out = { app: "Balaji NextGen GST", version: 1, at: new Date().toISOString(), clients: (function () { try { return JSON.parse(oGet.call(localStorage, "bnx_gst_clients") || "null"); } catch (e) { return null; } })(), data: {} };
+      Object.keys(MEM).forEach(function (k) { out.data[k] = MEM[k]; });
+      for (var i = 0; i < localStorage.length; i++) { var k = localStorage.key(i); if (k && (RE.test(k) || /^bnx_gst_/.test(k)) && out.data[k] == null) out.data[k] = oGet.call(localStorage, k); }
+      return out;
+    },
+    restore: function (o) {
+      if (!o || !o.data) throw Error("This is not a GST backup file");
+      var n = 0;
+      Object.keys(o.data).forEach(function (k) { if (!/^bnx_gst_/.test(k) || typeof o.data[k] !== "string") return; if (RE.test(k)) { MEM[k] = o.data[k]; put(k, o.data[k]); n++; } else { try { oSet.call(localStorage, k, o.data[k]); } catch (e) {} } });
+      return n;
+    }
+  };
+})();
+</script>
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Balaji NextGen GST — Tally to GSTR-1, 3B, 2B reconciliation, GSTR-9/9C</title>
 <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;700;900&amp;family=DM+Sans:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400&amp;family=DM+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
@@ -5112,5 +5206,61 @@ if(document.readyState==='loading') document.addEventListener('DOMContentLoaded'
 })();
 </script>
 
+<script id="gst-cm-20261203">/* ═══ 2026-12-03 Client Manager for CAs: every client's data status at a glance, storage used, backup / restore of all clients ═══ */
+(function () {
+  "use strict";
+  function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+  function mb(n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB"; }
+  var MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  function extra() {
+    var page = document.getElementById("pg-clients"); if (!page || !window.bnxGstStore || !window.bnxGstClients) return;
+    var list = []; try { list = bnxGstClients.list() || []; } catch (e) {}
+    var cards = page.querySelectorAll(".client-card"), tot = 0;
+    list.forEach(function (c, i) {
+      var card = cards[i]; if (!card || card.querySelector(".cm-st")) return;
+      var o = bnxGstStore.info(c.clientId, c.gstin), d = document.createElement("div"); d.className = "cm-st";
+      d.style.cssText = "margin-top:8px;padding-top:8px;border-top:1px dashed var(--border,#e6e2d8);font-size:11.5px;color:var(--text2,#4e4d47);line-height:1.6";
+      if (!o) d.innerHTML = '<span style="color:var(--text3,#949389)">No data on this computer yet</span>';
+      else {
+        tot += o.bytes;
+        var ms = Object.keys(o.months).sort(), last = ms.slice(-6);
+        d.innerHTML = "📥 2B rows <b>" + o.b2b + "</b> · 📖 purchase <b>" + o.books + "</b> · 📤 sales <b>" + o.sales + "</b><br>" +
+          "🗓 " + (ms.length ? ms.length + " month(s): " + last.map(function (m) { return MON[+m.slice(5) - 1] + " " + m.slice(2, 4); }).join(", ") + (ms.length > 6 ? " …" : "") : "no dated rows") +
+          (o.filed ? " · ✅ " + o.filed + " filed return(s) uploaded" : "") + '<br><span style="color:var(--text3,#949389)">' + mb(o.bytes) + " on this computer</span>";
+      }
+      card.appendChild(d);
+    });
+    if (!document.getElementById("cmPanel")) {
+      var p = document.createElement("div"); p.id = "cmPanel";
+      p.style.cssText = "margin:12px 0;padding:12px 14px;border:1px solid var(--border,#e6e2d8);border-radius:12px;background:var(--surface,#fff);display:flex;gap:12px;align-items:center;flex-wrap:wrap;font-size:12.5px";
+      p.innerHTML = '<span id="cmUse">💾 Checking storage…</span><span style="flex:1"></span>' +
+        '<button class="btn btn-blue btn-sm" id="cmBk" title="One file with every client\'s GST data — keep it safe, use it on a new computer">⬇ Backup all clients</button>' +
+        '<label class="btn btn-ghost btn-sm" style="cursor:pointer" title="Load a backup file made on this or another computer">⬆ Restore backup<input type="file" id="cmRs" accept=".json" hidden></label>';
+      var grid = page.querySelector(".client-grid"); if (grid) grid.parentNode.insertBefore(p, grid); else page.appendChild(p);
+      document.getElementById("cmBk").onclick = function () {
+        var o = bnxGstStore.backup(), b = new Blob([JSON.stringify(o)], { type: "application/json" }), a = document.createElement("a");
+        a.href = URL.createObjectURL(b); a.download = "GST_all_clients_backup_" + new Date().toISOString().slice(0, 10) + ".json"; document.body.appendChild(a); a.click(); setTimeout(function () { a.remove(); URL.revokeObjectURL(a.href); }, 1500);
+      };
+      document.getElementById("cmRs").onchange = function () {
+        var f = this.files[0]; if (!f) return; var r = new FileReader();
+        r.onload = function () { try { var n = bnxGstStore.restore(JSON.parse(r.result)); alert(n + " client workpaper(s) restored. The page will reload."); location.reload(); } catch (e) { alert("Not restored: " + e.message); } };
+        r.readAsText(f);
+      };
+      bnxGstStore.estimate().then(function (e) {
+        var u = document.getElementById("cmUse"); if (!u) return;
+        u.innerHTML = "💾 GST data of " + list.length + " client(s) is kept on this computer only" + (e && e.quota ? " · space used " + mb(e.usage || 0) + " of " + mb(e.quota) : "") + " · use Backup to keep a copy";
+      });
+    }
+  }
+  function wrap() {
+    if (typeof wfRenderClients !== "function" || wfRenderClients.__cm) return;
+    var base = wfRenderClients;
+    wfRenderClients = function () { var r = base.apply(this, arguments); try { extra(); } catch (e) { console.warn("[cm]", e); } return r; };
+    wfRenderClients.__cm = true;
+  }
+  wrap(); addEventListener("load", wrap); setInterval(function () { wrap(); var pg = document.getElementById("pg-clients"); if (pg && pg.classList.contains("active") && !pg.querySelector(".cm-st") && pg.querySelector(".client-card")) extra(); }, 1500);
+  if (window.bnxGstStoreReady) bnxGstStoreReady.then(function () { var pg = document.getElementById("pg-clients"); if (pg) pg.querySelectorAll(".cm-st").forEach(function (x) { x.remove(); }); });
+})();
+</script>
 </body>
 </html>
