@@ -1,3 +1,4 @@
+// V681 (2026-12-03): restaurant lock lease 75 s (was 180), waits >= 25 s, table status on its own lock.
 // V680: reduce temporary allocations in exact filtered reads; preserve matching and writes.
 // V670 targeted read optimization; existing router and writes retained.
 // V645 targeted report consistency and exact historical reads.
@@ -2067,7 +2068,9 @@ function bnxAssertBusinessDayOpen_(clientId,businessDate){
 var __bnxReqCid_ = '';
 var __bnxReqAct_ = '';   /* 2026-11-16: which action holds the restaurant lock (RUN_LockWho) */
 var __bnxTenantLocks_ = {};
-var BNX_TL_TTL_S_ = 180;
+/* 2026-12-03 ("Lock timeout" on Save & Print even after waiting 30 s): when a request died while holding the restaurant lock,
+   the lease stayed for 180 s and every save in that restaurant failed for 3 minutes. Normal saves hold it 8-18 s. */
+var BNX_TL_TTL_S_ = 75;
 function bnxTenantLock_() {
   var cid = String(__bnxReqCid_ || '').trim();
   if (!cid) return LockService.getScriptLock();
@@ -2101,7 +2104,10 @@ function bnxMakeTenantLock_(cid, keyName, ttlS) {
         Utilities.sleep(Math.max(10, Math.min(wait, left))); wait = Math.min(200, Math.round(wait * 1.5));
       }
     },
-    waitLock: function (ms) { if (!L.tryLock(ms)) throw new Error('Lock timeout: another process was holding the lock for too long.'); },
+    /* 2026-12-03: restaurant-lock waits are at least 25 s (several callers used 10 s while a bill save holds the lock 8-18 s,
+       so payment-mode change / table edits failed whenever a bill was being saved). The page waits up to 90 s. */
+    waitLock: function (ms) { var w = Number(ms) || 0; if (KEY.indexOf('bnxtl_v1_') === 0) w = Math.max(w, 25000);
+      if (!L.tryLock(w)) throw new Error('Lock timeout: another process was holding the lock for too long.'); },
     hasLock: function () { return held; },
     releaseLock: function () {
       if (!held) return;
@@ -2141,6 +2147,11 @@ function bnxCounterLock_(cid) {
   return (__bnxCtrLocks_[cid] = o);
 }
 function bnxPrintLock_(cid) { return bnxMakeTenantLock_(String(cid || ''), 'bnxpql_v1_' + cid, 60); }
+/* 2026-12-03: table status (RUNNING / AVAILABLE ...) has its own short lock, like the print queue. It waited behind every
+   order / bill save on the restaurant lock (10 s) -> "Lock timeout" on the steward phone. It only touches TABLE_LIVE_STATE.
+   Lock order stays restaurant -> table -> counter (never the reverse), so it cannot deadlock. */
+var __bnxTblLocks_ = {};
+function bnxTableLock_(cid) { cid = String(cid || ''); return __bnxTblLocks_[cid] || (__bnxTblLocks_[cid] = bnxMakeTenantLock_(cid, 'bnxtbl_v1_' + cid, 30)); }
 
 /* ---- live-read cache (2026-10-28): every steward phone polls the floor / open orders / KOTs; with N phones the
    same Sheets read ran N times every few seconds. One read per change: answers are cached per restaurant and
@@ -2216,6 +2227,12 @@ function bnxCoreDoPost_(e) {
       const ggBad = bnxGgAuth_(payload); if (ggBad) return respondJson(ggBad);
       try { return respondJson(bnxGgHub_(String(action), payload)); } catch (ggErr) { return respondJson({ success: false, error: String(ggErr && ggErr.message || ggErr) }); }
     }
+    /* 2026-12-03 office QR attendance (office-attendance.gs): the office scanner has no staff login —
+       it carries its own scanner key; owner / manager actions check the ERP login inside. */
+    if (/^ATT_(KIOSK_[A-Z]+|BADGES)$/.test(String(action))) {
+      if (typeof bnxAttOffice_ !== 'function') return respondJson({ success: false, error: 'office-attendance.gs is not in this Apps Script project' });
+      return respondJson(bnxAttOffice_(String(action), payload));
+    }
     const session = bnxVerifySession(sessionToken, clientId);
     const op28AuthMs=Date.now()-op28RequestStart;
     if (session && session.__transient) {
@@ -2225,6 +2242,21 @@ function bnxCoreDoPost_(e) {
     }
     if (!session) {
       return respondJson(respondError(401, 'Invalid or expired session', requestId));
+    }
+    /* 2026-12-03 HR dashboard: employee master + salary history from the client database (hr-sync.gs) */
+    if (/^HR_SYNC_[A-Z]+$/.test(String(action))) {
+      if (typeof bnxHrSync_ !== 'function') return respondJson({ success: false, error: 'hr-sync.gs is not in this Apps Script project' });
+      return respondJson(bnxHrSync_(session, String(action), payload));
+    }
+    /* 2026-12-03 bank sheets → client TRANSACTION DB (auto), pending list for TallySync, posted status (bank-sync-plus.gs) */
+    if (/^BSYNC2_[A-Z]+$/.test(String(action))) {
+      if (typeof bnxBs2_ !== 'function') return respondJson({ success: false, error: 'bank-sync-plus.gs is not in this Apps Script project' });
+      return respondJson(bnxBs2_(session, String(action), payload));
+    }
+    /* 2026-12-03 Super Admin console: inbox (enquiries, demo requests, job applications, client messages) + module switches (sa-console.gs) */
+    if (/^(SA_(INBOX|FEATURES)_[A-Z]+|SUPPORT_MSG_(SEND|MY)|CLIENT_FEATURES_GET)$/.test(String(action))) {
+      if (typeof bnxSaConsole_ !== 'function') return respondJson({ success: false, error: 'sa-console.gs is not in this Apps Script project' });
+      return respondJson(bnxSaConsole_(session, String(action), payload));
     }
 
 
@@ -2267,7 +2299,7 @@ function bnxCoreDoPost_(e) {
       case 'GET_PENDING_TABLE_BILLS': result = bnxOp28PendingBills_(session,payload); break;
       case 'FLOOR_CLOSE_STALE': result = bnxFloorCloseStale_(session, payload); break;   /* PATCH 2026-10-23 D */
       case 'DSR_ITEM_GROUP_CALC': result = (typeof bnxReadDsrItemGroupCalc_ === 'function') ? bnxReadDsrItemGroupCalc_(session,payload) : {success:false,error:'DSR_ITEM_GROUP_ENGINE_NOT_INSTALLED',message:'DSR_ItemGroupEngine.gs is not in this deployment'}; break;
-      case 'PING': result = {success:true,pong:true,build:'CORE-2026.10.25-IMPORT-v24',timestamp:new Date().toISOString()}; break;
+      case 'PING': result = {success:true,pong:true,build:'CORE-2026.12.02-IMPORT-v26',timestamp:new Date().toISOString()}; break;
       case 'SAVE_ORDER': result = bnxSaveOrder(session, payload); break;
       /* 2026-11-14 ("steward fast need instant no delay"): real server KOT numbers first (no gaps), KOT printed at once */
       case 'KOT_FAST_START': result = bnxKotFastStart_(session, payload); break;
@@ -2456,6 +2488,8 @@ case 'GET_SALES_CHANNEL_REPORT': result = bnxGetSalesChannelReport(session, payl
       case 'GET_DETAILS_SALES_REPORT': result = bnxGetDetailsSalesReport_(session, payload); break;
       case 'GET_PAYMENT_REPORT_V2': result = bnxGetPaymentReportV2(session, payload); break;
       case 'GET_CASH_BANK_REPORT': result = bnxGetCashBankReport(session, payload); break;
+      case 'GET_CASH_BANK_OPENING': result = { success: true, data: bnxCashBankOpeningCfg_(session.CLIENT_ID) }; break;
+      case 'SAVE_CASH_BANK_OPENING': result = !/OWNER|ADMIN|SUPER|DEVELOPER|MANAGER|ACCOUNT/i.test(String(session.ROLE || session.ROLE_NAME || '')) ? { success: false, error: 'Only owner / admin / accounts can set opening balances' } : bnxSaveCashBankOpening_(session, payload); break;
       case 'GET_CUSTOMER_DUES_REPORT_V2': result = bnxGetCustomerDuesReportV2(session, payload); break;
       case 'GET_SUPPLIER_DUES_REPORT_V2': result = bnxGetSupplierDuesReportV2(session, payload); break;
       case 'GET_PROFIT_LOSS_REPORT': result = bnxGetProfitLossReport(session, payload); break;
@@ -3535,20 +3569,37 @@ function bnxFindBillById_(clientId, billId) {
 function bnxOrdGen_(cid) { try { return CacheService.getScriptCache().get('ordgen_' + cid) || '0'; } catch (e) { return '0'; } }
 function bnxOrdGenBump_(cid) { try { CacheService.getScriptCache().put('ordgen_' + cid, String(Date.now()) + Math.floor(Math.random() * 1000), 21600); } catch (e) {} }
 function bnxGetOrdersCached_(session, payload) {
+  /* 2026-12-02 ("order register loading and loading slow"): a range that runs up to today (this month, custom 1-Nov..today)
+     was always read live — the whole month of ORDER_MASTER + ORDER_ITEMS + BILL_MASTER on every open. Now the range is split:
+     the past days come from the script cache, only TODAY is read live, and the two are joined. Past days are kept two ways:
+     by the order/bill generation (exact, but any write in a busy outlet resets it) and for 10 minutes by date (so a crowded
+     outlet still gets the fast path). A refresh with force/noCache always reads everything live. */
   const p = payload || {}, cid = session.CLIENT_ID;
   try {
     const from = bnxNormalizeDateKey_(p.FROM_DATE || p.from), to = bnxNormalizeDateKey_(p.TO_DATE || p.to) || from;
-    const cal = Utilities.formatDate(new Date(), Session.getScriptTimeZone() || 'Asia/Kolkata', 'yyyy-MM-dd');
+    const tz = Session.getScriptTimeZone() || 'Asia/Kolkata';
+    const cal = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
     let biz = ''; try { biz = bnxBusinessDateKey_(); } catch (e) {}
     const today = biz && biz < cal ? biz : cal;
-    if (!from || !to || p.ORDER_ID || p.force === true || p.noCache === true || !(to < today)) return bnxGetOrders(session, p);
-    const key = 'ordreg_v2_' + cid + '_' + bnxOrdGen_(cid) + '_' + bnxBillGen_(cid) + '_' + from + '_' + to + '_' +
-      String(p.LOCATION_ID || p.locationId || '') + '_' + (p.SUMMARY_ONLY === true ? 1 : 0);
-    const hit = bnxBigCacheGet_(key);
-    if (hit) { try { const o = JSON.parse(hit); o.cached = true; return o; } catch (e) {} }
-    const res = bnxGetOrders(session, p);
-    if (res && res.success === true) bnxBigCachePut_(key, JSON.stringify(res), 21600);
-    return res;
+    if (!from || !to || p.ORDER_ID || p.force === true || p.noCache === true || from >= today) return bnxGetOrders(session, p);
+    const tail = '_' + String(p.LOCATION_ID || p.locationId || '') + '_' + (p.SUMMARY_ONLY === true ? 1 : 0);
+    const past = function (f, t) {
+      const genKey = 'ordreg_v2_' + cid + '_' + bnxOrdGen_(cid) + '_' + bnxBillGen_(cid) + '_' + f + '_' + t + tail;
+      const ttlKey = 'ordreg_ttl_v1_' + cid + '_' + f + '_' + t + tail;
+      const hit = bnxBigCacheGet_(genKey) || bnxBigCacheGet_(ttlKey);
+      if (hit) { try { const o = JSON.parse(hit); o.cached = true; return o; } catch (e) {} }
+      const res = bnxGetOrders(session, Object.assign({}, p, { FROM_DATE: f, TO_DATE: t, from: f, to: t }));
+      if (res && res.success === true) { const txt = JSON.stringify(res); bnxBigCachePut_(genKey, txt, 21600); bnxBigCachePut_(ttlKey, txt, 600); }
+      return res;
+    };
+    if (to < today) return past(from, to);
+    const y = new Date(today + 'T12:00:00'); y.setDate(y.getDate() - 1);
+    const yesterday = Utilities.formatDate(y, tz, 'yyyy-MM-dd');
+    const old = past(from, yesterday);
+    const live = bnxGetOrders(session, Object.assign({}, p, { FROM_DATE: today, TO_DATE: to, from: today, to: to }));
+    if (!old || old.success !== true || !live || live.success !== true) return bnxGetOrders(session, p);
+    const rows = (Array.isArray(live.data) ? live.data : []).concat(Array.isArray(old.data) ? old.data : []);
+    return { success: true, data: rows, count: rows.length, from: from, to: to, pastCached: old.cached === true };
   } catch (e) { return bnxGetOrders(session, p); }
 }
 function bnxGetOrders(session, payload) {
@@ -4601,11 +4652,11 @@ const BNX_MASTER_CACHE_TABLES_ = new Set(['ITEM_MASTER', 'CATEGORY_MASTER', 'TAX
 function bnxMasterGen_(clientId) { try { return CacheService.getScriptCache().get('mastergen_' + clientId) || '0'; } catch (e) { return '0'; } }
 function bnxMasterGenBump_(clientId) { try { CacheService.getScriptCache().put('mastergen_' + clientId, String(Date.now()), 21600); } catch (e) {} }
 function bnxGetMaster(session, payload) {
-  const ck = 'gm_v1_' + session.CLIENT_ID + '_' + String((payload && payload.category) || '') + '_' + bnxMasterGen_(session.CLIENT_ID);
-  const hit = bnxBigCacheGet_(ck);
+  const ck = 'gm_v2_' + session.CLIENT_ID + '_' + String((payload && payload.category) || '') + '_' + bnxMasterGen_(session.CLIENT_ID);
+  const hit = bnxV585CacheRead_(ck);
   if (hit) { try { return JSON.parse(hit); } catch (e) {} }
   const r = bnxGetMasterLive_(session, payload || {});
-  if (r && r.success) { try { bnxBigCachePut_(ck, JSON.stringify(r), 300); } catch (e) {} }
+  if (r && r.success) { try { bnxV585CacheWrite_(ck, JSON.stringify(r), 300); } catch (e) {} }
   return r;
 }
 function bnxGetMasterLive_(session, payload) {
@@ -10324,6 +10375,45 @@ function bnxGetPaymentReportV2_impl_(session, payload) {
   }
 }
 
+/* Opening cash / bank balances, set once by the owner (Accounts > Cash & Bank Summary). Stored in A7_SETTINGS_TOGGLES,
+   scope CASH_BANK_OPENING: AS_OF = date, CASH / CARD / UPI / BANK / OTHER = rupees on that date (before that day's entries). */
+function bnxCashBankOpeningCfg_(clientId) {
+  const out = { set: false, asOf: '', modes: {} };
+  try {
+    const sheet = bnxClientSheet(clientId, SHEETS.SETTINGS_TOGGLES);
+    const values = sheet.getDataRange().getValues(); const headers = values[0];
+    for (let r = 1; r < values.length; r++) {
+      const row = bnxRowToObject(values[r], headers);
+      if (row.CLIENT_ID && row.CLIENT_ID !== clientId) continue;
+      if (row.SCOPE !== 'CASH_BANK_OPENING') continue;
+      if (row.TOGGLE_KEY === 'AS_OF') out.asOf = bnxNormalizeDateKey_(row.VALUE);
+      else out.modes[row.TOGGLE_KEY] = Number(String(row.VALUE).replace(/[,₹\s]/g, '')) || 0;
+    }
+    out.set = !!out.asOf;
+  } catch (e) {}
+  return out;
+}
+function bnxSaveCashBankOpening_(session, payload) {
+  const clientId = session.CLIENT_ID;
+  const asOf = bnxNormalizeDateKey_(payload.asOf || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(asOf)) return { success: false, error: 'Choose the date of the opening balances' };
+  const vals = { AS_OF: asOf };
+  ['CASH', 'CARD', 'UPI', 'BANK', 'OTHER'].forEach(m => { const v = Number(String(payload[m] == null ? 0 : payload[m]).replace(/[,₹\s]/g, '')); vals[m] = isFinite(v) ? +v.toFixed(2) : 0; });
+  const sheet = bnxClientSheet(clientId, SHEETS.SETTINGS_TOGGLES);
+  bnxEnsureColumns_(sheet, ['TOGGLE_ID','CLIENT_ID','SCOPE','TOGGLE_KEY','VALUE','CREATED_AT','UPDATED_AT']);
+  const values = sheet.getDataRange().getValues(); const headers = values[0].map(String);
+  const ci = headers.indexOf('CLIENT_ID'), si = headers.indexOf('SCOPE'), ki = headers.indexOf('TOGGLE_KEY'), vi = headers.indexOf('VALUE'), ui = headers.indexOf('UPDATED_AT');
+  const now = new Date().toISOString(), done = {};
+  for (let r = 1; r < values.length; r++) {
+    if (String(values[r][ci] || '') !== clientId || values[r][si] !== 'CASH_BANK_OPENING') continue;
+    const k = values[r][ki]; if (!(k in vals)) continue;
+    sheet.getRange(r + 1, vi + 1).setValue(vals[k]); if (ui >= 0) sheet.getRange(r + 1, ui + 1).setValue(now); done[k] = 1;
+  }
+  Object.keys(vals).forEach(k => { if (!done[k]) bnxAppendRow(clientId, SHEETS.SETTINGS_TOGGLES, { CLIENT_ID: clientId, SCOPE: 'CASH_BANK_OPENING', TOGGLE_KEY: k, VALUE: vals[k], CREATED_AT: now, UPDATED_AT: now }); });
+  try { bnxCreateAuditLog(clientId, { USER_ID: session.USER_ID, ACTION: 'SAVE_CASH_BANK_OPENING', ENTITY: 'SETTINGS', ENTITY_ID: asOf, NEW_VALUE: JSON.stringify(vals) }); } catch (e) {}
+  return { success: true, data: bnxCashBankOpeningCfg_(clientId) };
+}
+
 function bnxGetCashBankReport(session, payload) {
   const clientId = session.CLIENT_ID;
   const cacheKey = bnxReportCacheKey_('cashbank', clientId, payload);
@@ -10336,6 +10426,9 @@ function bnxGetCashBankReport_impl_(session, payload) {
   const modes = ['CASH', 'CARD', 'UPI', 'BANK', 'OTHER'];
   try {
     const receiptsByMode = {}; modes.forEach(m => receiptsByMode[m] = 0);
+    const preReceipts = {}, prePayments = {}; modes.forEach(m => { preReceipts[m] = 0; prePayments[m] = 0; });
+    const openAsOf = bnxCashBankOpeningCfg_(clientId).asOf || '';
+    const isPre = k => !!(openAsOf && k && k >= openAsOf && k < from);
     const paySheet = bnxClientSheet(clientId, SHEETS.PAYMENT_MASTER);
     const payValues = paySheet.getDataRange().getValues();
     const payHeaders = payValues[0];
@@ -10343,13 +10436,15 @@ function bnxGetCashBankReport_impl_(session, payload) {
       const p = bnxRowToObject(payValues[r], payHeaders);
       if (p.CLIENT_ID !== clientId) continue;
       if (locationId && p.LOCATION_ID !== locationId) continue;
-      const _payDateKey = bnxNormalizeDateKey_(p.PAYMENT_DATE); if (!_payDateKey || _payDateKey < from || _payDateKey > to) continue;
+      const _payDateKey = bnxNormalizeDateKey_(p.PAYMENT_DATE);
+      const _pre = isPre(_payDateKey);
+      if (!_pre && (!_payDateKey || _payDateKey < from || _payDateKey > to)) continue;
       const status = String(p.PAYMENT_STATUS || '').toUpperCase();
       if (status === 'REFUNDED' || status === 'REVERSED') continue;
       let mode = bnxNormalizePaymentMode_(p.PAYMENT_MODE);
-      if (mode === 'CREDIT') mode = 'OTHER';
+      if (mode === 'CREDIT') continue;                      // credit sale = no money came in; it is a customer due
       if (!modes.includes(mode)) mode = 'OTHER';
-      receiptsByMode[mode] += Number(p.AMOUNT) || 0;
+      (_pre ? preReceipts : receiptsByMode)[mode] += Number(p.AMOUNT) || 0;
     }
     try {
       const drSheet = bnxClientSheet(clientId, SHEETS.DUES_RECEIPT);
@@ -10359,10 +10454,12 @@ function bnxGetCashBankReport_impl_(session, payload) {
         const d = bnxRowToObject(drValues[r], drHeaders);
         if (d.CLIENT_ID !== clientId) continue;
         if (locationId && String(d.LOCATION_ID || '') !== String(locationId)) continue;
-        const receiptDateKey = bnxNormalizeDateKey_(d.RECEIPT_DATE); if (!receiptDateKey || receiptDateKey < from || receiptDateKey > to) continue;
-        let mode = String(d.PAYMENT_MODE || '').toUpperCase();
+        const receiptDateKey = bnxNormalizeDateKey_(d.RECEIPT_DATE);
+        const _pre = isPre(receiptDateKey);
+        if (!_pre && (!receiptDateKey || receiptDateKey < from || receiptDateKey > to)) continue;
+        let mode = bnxNormalizePaymentMode_(d.PAYMENT_MODE);
         if (!modes.includes(mode)) mode = 'OTHER';
-        receiptsByMode[mode] += Number(d.AMOUNT) || 0;
+        (_pre ? preReceipts : receiptsByMode)[mode] += Number(d.AMOUNT) || 0;
       }
     } catch (e) {}
 
@@ -10376,32 +10473,26 @@ function bnxGetCashBankReport_impl_(session, payload) {
         const pp = bnxRowToObject(ppValues[r], ppHeaders);
         if (pp.CLIENT_ID !== clientId) continue;
         if (locationId && String(pp.LOCATION_ID || '') !== String(locationId)) continue;
-        const dt = pp.PAYMENT_DATE || pp.PAID_DATE || '';
-        if (dt < from || dt > to) continue;
-        let mode = String(pp.PAYMENT_MODE || '').toUpperCase();
+        const dt = bnxNormalizeDateKey_(pp.PAYMENT_DATE || pp.PAID_DATE || '');
+        if (/CANCEL|VOID|REJECT|REVERS/i.test(String(pp.STATUS || ''))) continue;
+        const _pre = isPre(dt);
+        if (!_pre && (!dt || dt < from || dt > to)) continue;
+        let mode = bnxNormalizePaymentMode_(pp.PAYMENT_MODE);
         if (!modes.includes(mode)) mode = 'OTHER';
-        paymentsByMode[mode] += Number(pp.AMOUNT) || 0;
+        (_pre ? prePayments : paymentsByMode)[mode] += Number(pp.AMOUNT) || 0;
       }
     } catch (e) { purchasePaymentAvailable = false; }
 
-    const openingByMode = {}; const openingIsAssumedZero = {};
-    modes.forEach(mode => {
-      let opening = 0, found = false, bestToDate = '';
-      try {
-        const sheet = bnxClientSheet(clientId, 'CASH_BANK_REPORT');
-        const values = sheet.getDataRange().getValues();
-        const headers = values[0];
-        for (let r = 1; r < values.length; r++) {
-          const row = bnxRowToObject(values[r], headers);
-          if (row.CLIENT_ID !== clientId) continue;
-          if ((row.LOCATION_ID || '') !== locationId) continue;
-          if (row.PAYMENT_MODE !== mode) continue;
-          if (row.TO_DATE >= from) continue;
-          if (row.TO_DATE > bestToDate) { bestToDate = row.TO_DATE; opening = Number(row.CLOSING_BALANCE) || 0; found = true; }
-        }
-      } catch (e) {}
-      openingByMode[mode] = opening; openingIsAssumedZero[mode] = !found;
-    });
+    /* 2026-12-03 ROOT FIX ("Cash & bank closing -12 lakh"): the opening used to be the closing this same report last SAVED
+       for any earlier range. Overlapping ranges were chained on top of each other and bank-paid supplier bills kept being
+       subtracted with nothing added, so the balance drifted further negative on every run. Now the opening is
+       deterministic: the opening balances the owner sets once (as on a date) + receipts - supplier payments from that date
+       up to the day before FROM. With no opening set, the opening is 0 and the report says so (openingSet:false). */
+    const cfgOpen = bnxCashBankOpeningCfg_(clientId);
+    const openingByMode = {}; modes.forEach(m => openingByMode[m] = cfgOpen.set ? (Number(cfgOpen.modes[m]) || 0) : 0);
+    if (cfgOpen.set && cfgOpen.asOf < from) {
+      modes.forEach(m => { openingByMode[m] += (preReceipts[m] || 0) - (prePayments[m] || 0); });
+    }
 
     const rows = modes.filter(m => receiptsByMode[m] || paymentsByMode[m] || openingByMode[m]).map(mode => {
       const opening = openingByMode[mode];
@@ -10439,6 +10530,7 @@ function bnxGetCashBankReport_impl_(session, payload) {
       success: true, available: true, isDemo: false,
       data: {
         rows, from, to, physicalCash: physicalCashNote, purchasePaymentTableAvailable: purchasePaymentAvailable,
+        openingSet: cfgOpen.set, openingAsOf: cfgOpen.asOf || '',
         note: !purchasePaymentAvailable
           ? 'PURCHASE_PAYMENT tab not found in this client\'s TRANSACTION_DB -- cash-out currently reflects 0 supplier payments, not a confirmed true zero.'
           : undefined
@@ -10637,13 +10729,42 @@ function bnxGetProfitLossReport(session, payload) {
       if (!cost) { itemsWithNoCost++; continue; }
       cogs += cost * (Number(it.QUANTITY) || 0);
     }
+    /* 2026-12-03 ROOT FIX ("Net profit = Net sales"): restaurant dishes carry no purchase rate, so item-cost COGS was 0.
+       When no bill line has a cost, cost of goods = purchases in the period (supplier bills, before tax).
+       Operating expenses were a hard 0: petty-cash payments in the period are now counted. Salaries, rent and other
+       book entries are only in the books Profit & Loss. */
+    let purchases = 0, pettyExp = 0, cogsBasis = 'ITEM_COST';
+    try {
+      bnxGetRows_(clientId, 'PURCHASE_MASTER').forEach(pu => {
+        if (locationId && pu.LOCATION_ID && pu.LOCATION_ID !== locationId) return;
+        const k = bnxNormalizeDateKey_(pu.PURCHASE_DATE || pu.INVOICE_DATE || pu.BILL_DATE || pu.DATE || '');
+        if (!k || k < from || k > to) return;
+        if (/CANCEL|VOID|DELET|REJECT|DRAFT/i.test(String(pu.PURCHASE_STATUS || pu.STATUS || ''))) return;
+        const taxable = Number(pu.TAXABLE_AMOUNT);
+        purchases += Number.isFinite(taxable) && taxable > 0 ? taxable : Math.max(0, (Number(pu.GRAND_TOTAL) || 0) - (Number(pu.TAX_AMOUNT) || 0));
+      });
+    } catch (e) {}
+    if (cogs <= 0 && purchases > 0) { cogs = purchases; cogsBasis = 'PURCHASES'; }
+    try {
+      const pt = bnxGetPettyCashSheet_(clientId), pv = pt.sheet.getDataRange().getValues(), ph = pv[0];
+      for (let r = 1; r < pv.length; r++) {
+        const x = bnxRowToObject(pv[r], ph);
+        if (x.CLIENT_ID !== clientId) continue;
+        if (locationId && x.LOCATION_ID && x.LOCATION_ID !== locationId) continue;
+        const k = bnxNormalizeDateKey_(x.ENTRY_DATE || x.DATE || '');
+        if (!k || k < from || k > to) continue;
+        const type = String(x.ENTRY_TYPE || x.TYPE || '').toUpperCase();
+        if (type === 'RECEIPT' || /TRANSFER|TOP.?UP|FUND/i.test(type)) continue;   // money put into petty cash is not an expense
+        pettyExp += Math.abs(Number(x.AMOUNT) || 0);
+      }
+    } catch (e) {}
     const grossProfit = +(netSales - cogs).toFixed(2);
-    const operatingExpenses = 0;
+    const operatingExpenses = +pettyExp.toFixed(2);
     const netProfit = +(grossProfit - operatingExpenses).toFixed(2);
     const row = {
       CLIENT_ID: clientId, LOCATION_ID: locationId, FROM_DATE: from, TO_DATE: to,
       NET_SALES: +netSales.toFixed(2), COST_OF_GOODS: +cogs.toFixed(2), GROSS_PROFIT: grossProfit,
-      OPERATING_EXPENSES: operatingExpenses, NET_PROFIT: netProfit,
+      OPERATING_EXPENSES: operatingExpenses, NET_PROFIT: netProfit, PURCHASES: +purchases.toFixed(2), COGS_BASIS: cogsBasis,
       GROSS_MARGIN_PERCENT: netSales > 0 ? +((grossProfit / netSales) * 100).toFixed(2) : 0,
       NET_MARGIN_PERCENT: netSales > 0 ? +((netProfit / netSales) * 100).toFixed(2) : 0
     };
@@ -10652,8 +10773,9 @@ function bnxGetProfitLossReport(session, payload) {
     return {
       success: true, available: true, isDemo: false,
       data: {
-        row, from, to, operatingExpensesAvailable: false,
-        note: 'OPERATING_EXPENSES is a real 0, not fabricated: no expense/overhead table exists in this schema yet, so NET_PROFIT currently equals GROSS_PROFIT. COGS prefers immutable BILL_ITEMS cost snapshot fields when present and otherwise falls back to ITEM_MASTER.PURCHASE_RATE; ' + itemsWithNoCost + ' bill line item(s) had no usable cost and were excluded from COGS.'
+        row, from, to, operatingExpensesAvailable: true, cogsBasis: cogsBasis,
+        note: (cogsBasis === 'PURCHASES' ? 'Cost of goods = supplier purchases in the period (dishes have no item cost). ' : 'Cost of goods from item costs; ' + itemsWithNoCost + ' bill line(s) had no cost. ') +
+              'Expenses = petty-cash payments in the period. Salaries, rent and other book entries are in Books > Profit & Loss.'
       }
     };
   } catch (error) {
@@ -13230,7 +13352,7 @@ function bnxReadFilteredRows_(sheet, colNames, test) {
     for (let k=0;k<hit.length;) {
       const start=hit[k], end=Math.min(lastRow,start+block-1);
       const vals=sheet.getRange(start,1,end-start+1,lastCol).getValues();
-      while(k<hit.length && hit[k]<=end){candidate.push(vals[hit[k]-start]);k++;}
+      while(k<hit.length && hit[k]<=end){const row=vals[hit[k]-start];if(test(idx.map(function(i){return row[i];})))candidate.push(row);k++;}
     }
     return { headers: headers, rows: candidate };
   }
@@ -13259,10 +13381,10 @@ function bnxSaveTableStatusHandler(session, payload) {
   payload = payload || {};
   const tableNo = String(payload.tableNo || payload.TABLE_NO || payload.tableId || payload.TABLE_ID || '').trim().toUpperCase();
   if (!tableNo) return { success: false, error: 'tableNo required' };
-  const lock = bnxTenantLock_();
+  const lock = bnxTableLock_(clientId);
   const alreadyHeld = lock.hasLock();
   try {
-    if (!alreadyHeld) lock.waitLock(10000);
+    if (!alreadyHeld) lock.waitLock(15000);
     const sheet = bnxClientSheet(clientId, SHEETS.TABLE_LIVE_STATE);
     const h = bnxEnsureHeaderCols_(sheet, ['CAPTAIN_NAME', 'CAPTAIN_ID', 'CAPTAIN_CODE', 'STEWARD_NAME', 'STEWARD_ID', 'STEWARD_CODE', 'ORDER_ID', 'LOCATION_ID']);
     const values = sheet.getDataRange().getValues();
@@ -13492,8 +13614,8 @@ function bnxListBills(session,payload){
     const summary=p.SUMMARY_ONLY===true||String(p.SUMMARY_ONLY).toLowerCase()==='true';
     if(rg.from&&rg.to&&rg.to<=today){
       ttl=rg.to<today?30:5;
-      key='lb_v648_'+session.CLIENT_ID+'_'+bnxBillGen_(session.CLIENT_ID)+'_'+rg.from+'_'+rg.to+'_'+(p.LOCATION_ID||p.locationId||'')+'_'+(summary?1:0);
-      const hit=bnxBigCacheGet_(key); if(hit){const o=JSON.parse(hit);o.cached=true;return o;}
+      key='lb_v649_'+session.CLIENT_ID+'_'+bnxBillGen_(session.CLIENT_ID)+'_'+rg.from+'_'+rg.to+'_'+(p.LOCATION_ID||p.locationId||'')+'_'+(summary?1:0);
+      const hit=bnxV585CacheRead_(key); if(hit){const o=JSON.parse(hit);o.cached=true;return o;}
     }
   }catch(e){}
   // Never execute the expensive live read twice after a cache failure.
@@ -13501,7 +13623,7 @@ function bnxListBills(session,payload){
   const res=bnxListBillsLive_(session,p);
   console.log("[BNX648 LIST_BILLS] "+JSON.stringify({ms:Date.now()-started648,success:!!(res&&res.success),count:res&&res.bills?res.bills.length:null}));
   if(key&&res&&res.success&&Array.isArray(res.bills)){
-    try{bnxBigCachePut_(key,JSON.stringify(res),ttl);}catch(e){}
+    try{bnxV585CacheWrite_(key,JSON.stringify(res),ttl);}catch(e){}
   }
   return res;
 }
@@ -15904,16 +16026,44 @@ function bnxi24_P_() { return PropertiesService.getScriptProperties(); }
 function bnxi24_bnxiJson_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 function bnxi24_bnxiHandle_(session,d) {
   d=d||{};
-  if(!session||String(session.CLIENT_ID)!==BNXI24.CLIENT_ID)return {success:false,error:'Authenticated Client 10 session required'};
-  if(['SUPER_ADMIN','ADMIN','OWNER','MANAGER','ACCOUNTS'].indexOf(String(session.ROLE||'').toUpperCase())<0)return {success:false,statusCode:403,error:'Import requires an accounts or administrator role'};
+  if(!session||!session.CLIENT_ID)return {success:false,error:'Please log in again'};
+  if(['SUPER_ADMIN','ADMIN','OWNER','MANAGER','ACCOUNTS','DEVELOPER'].indexOf(String(session.ROLE||'').toUpperCase())<0)return {success:false,statusCode:403,error:'Import requires an accounts or administrator role'};
   d.clientId=session.CLIENT_ID;
-  if (String(d.clientId || '').toUpperCase() !== BNXI24.CLIENT_ID) return { success: false, error: 'Import is set up for ' + BNXI24.CLIENT_ID + ' only' };
+  /* 2026-12-03: every client can upload past data (was CL00010 only) */
+  BNXI24_CUR_ = bnxi24_cfg_(session);
 
   if (d.op === 'PING') { bnxi24_masterSS_(); bnxi24_tdb_(); return { success: true, ready: true }; }
   if (d.op === 'POS_SALES') return Object.assign({ success: true }, bnxi24_bnxPosImport(d));
   return Object.assign({ success: true }, bnxi24_bnxImportRaw(d));          // other types, and old-style sales rows
 }
-function bnxi24_tdb_() { return SpreadsheetApp.openById(bnxi24_P_().getProperty('BNXI_TDB_ID') || BNXI24.TDB_ID); }
+function bnxi24_tdb_() {
+  var c = BNXI24_CUR_ || BNXI24;
+  if (c.CLIENT_ID !== BNXI24.CLIENT_ID) return bnxPqDb_(c.CLIENT_ID, 'TRANSACTION');
+  return SpreadsheetApp.openById(bnxi24_P_().getProperty('BNXI_TDB_ID') || BNXI24.TDB_ID);
+}
+var BNXI24_CUR_ = null;
+/* per-client import settings: CL00010 keeps its fixed ids; other clients are read from their own masters */
+function bnxi24_cfg_(session) {
+  var cid = String(session.CLIENT_ID || '').toUpperCase();
+  if (cid === BNXI24.CLIENT_ID) { var c0 = JSON.parse(JSON.stringify(BNXI24)); c0.GID = { FOOD: 'GRP00001', BEVERAGE: 'GRP00002', LIQUOR: 'GRP00003', HUKKA: 'GRP00006' }; return c0; }
+  var c = { CLIENT_ID: cid, LOCATION_ID: String(session.LOCATION_ID || 'LOC00001'), DEFAULT_CUSTOMER_ID: '', DEFAULT_CUSTOMER_NAME: 'Default Customer',
+    CASHIER: String(session.FULL_NAME || session.USER_ID || 'IMPORT'), GRP: {}, GID: {}, MODES: JSON.parse(JSON.stringify(BNXI24.MODES)), GST_KEYS: BNXI24.GST_KEYS.slice() };
+  BNXI24_CUR_ = c;
+  var mdb = bnxi24_masterSS_();
+  var g = bnxi24_readSheet_(mdb, 'ITEM_GROUP_MASTER', 'ITEM_GROUP_ID');
+  (g ? g.rows : []).forEach(function (r) {
+    var id = r.ITEM_GROUP_ID, n = String(r.ITEM_GROUP_NAME || '').toUpperCase(), k = '';
+    if (!id) return;
+    if (/HUKKA|HOOKAH|SHISHA|SHEESHA/.test(n)) k = 'HUKKA'; else if (/TOBAC/.test(n)) k = 'TOBACCO'; else if (/LIQ|BAR|ALCO|SPIRIT/.test(n)) k = 'LIQUOR'; else if (/BEV|DRINK/.test(n)) k = 'BEVERAGE'; else if (/FOOD|KITCHEN/.test(n)) k = 'FOOD';
+    if (k) { c.GRP[id] = k; if (!c.GID[k]) c.GID[k] = id; }
+  });
+  if (!c.GID.HUKKA && c.GID.TOBACCO) c.GID.HUKKA = c.GID.TOBACCO;
+  ['FOOD', 'BEVERAGE', 'LIQUOR', 'HUKKA'].forEach(function (k) { if (!c.GID[k]) { c.GID[k] = 'GRP_' + k; c.GRP['GRP_' + k] = k; } });
+  var pm = bnxi24_readSheet_(mdb, 'PAYMENT_MODE_MASTER', 'PAYMENT_MODE_ID'), byName = {};
+  (pm ? pm.rows : []).forEach(function (r) { if (r.PAYMENT_MODE_ID) byName[String(r.MODE_NAME || r.MODE_CODE || '').toUpperCase().replace(/[^A-Z]/g, '')] = r.PAYMENT_MODE_ID; });
+  c.MODES.forEach(function (m) { var k = m[1].replace(/[^A-Z]/g, ''); m[2] = byName[k] || (k === 'UPI' ? (byName.ONLINE || '') : '') || ''; });
+  return c;
+}
 
 /* other import types (purchase, bank, aggregator, receipt, payment): kept row-by-row in IMPORT_TRANSACTIONS (re-send safe) */
 function bnxi24_bnxImportRaw(d) {
@@ -15956,6 +16106,8 @@ function bnxi24_dtp_(s) {
   return { date: m[1] + '-' + m[2] + '-' + m[3], time: m[4] + ':' + m[5] + ':' + m[6], dt: m[1] + '-' + m[2] + '-' + m[3] + ' ' + m[4] + ':' + m[5] + ':' + m[6], tag: m[1].slice(2) + m[2] + m[3] };
 }
 function bnxi24_masterSS_() {
+  var cur = BNXI24_CUR_ || BNXI24;
+  if (cur.CLIENT_ID !== BNXI24.CLIENT_ID) return bnxPqDb_(cur.CLIENT_ID, 'MASTER');
   var id = BNXI24.MASTER_DB_ID || bnxi24_P_().getProperty('BNXI_MASTER_ID');
   if (!id) {
     var it = DriveApp.getFilesByName(BNXI24.CLIENT_ID + '_MASTER_DB');
@@ -15988,11 +16140,16 @@ function bnxi24_readSheet_(ss, name, keyHeader, cols) {
 }
 function bnxi24_appendRows_(ss, name, keyHeader, objs) {
   if (!objs.length) return name + ': 0';
-  var t = bnxi24_readSheet_(ss, name, keyHeader, [keyHeader]);
+  var sh = ss.getSheetByName(name);
+  if (!sh) throw new Error('Missing sheet '+name);
+  var lr=sh.getLastRow(), lc=sh.getLastColumn();
+  if (!lc || !lr) throw new Error('Missing headers '+name);
+  var top=sh.getRange(1,1,Math.min(5,lr),lc).getDisplayValues(), hr=0;
+  for(var i=0;i<top.length;i++) if(top[i].map(bnxi24_H_).indexOf(bnxi24_H_(keyHeader))>=0){hr=i+1;break;}
+  if(!hr) throw new Error('Missing key header '+keyHeader+' in '+name);
+  var t={sh:sh,hr:hr,hdr:top[hr-1].map(bnxi24_H_),lastRow:lr};
   if (!t) throw new Error('Sheet ' + name + ' not found in ' + ss.getName());
   var last = t.lastRow;
-  var ky = t.rows.map(function (o) { return o[bnxi24_H_(keyHeader)]; });
-  while (last > t.hr && (ky[last - t.hr - 1] === '' || ky[last - t.hr - 1] === null)) last--; // skip trailing blanks
   var out = objs.map(function (o) { var u = {}; for (var k in o) u[bnxi24_H_(k)] = o[k]; return t.hdr.map(function (h) { return h && u[h] !== undefined && u[h] !== null ? u[h] : ''; }); });
   t.sh.getRange(last + 1, 1, out.length, t.hdr.length).setValues(out);
   return name + ': +' + out.length;
@@ -16002,12 +16159,12 @@ function bnxi24_appendRows_(ss, name, keyHeader, objs) {
  * payload = { bills:[{invoiceNumber,…}], lines:[{invoiceNumber,itemName,…}], dryRun:bool } */
 function bnxi24_bnxPosImport(payload) {
   var lock = bnxTenantLock_();
-  if (!lock.tryLock(30000)) throw new Error('Another import is running — try again in a minute.');
+  if (!lock.tryLock(1500)) { var owner=''; try { owner=CacheService.getScriptCache().get('bnxtl_v1_'+(BNXI24_CUR_||BNXI24).CLIENT_ID)||''; } catch(e){} var parts=owner.split('|'); return {success:false,error:'IMPORT_BUSY: '+(parts[1]||'another operation')+' holds the client lock',retryable:true,lockAgeSeconds:parts[2]?Math.round((Date.now()-Number(parts[2]))/1000):null}; }
   try { return bnxi24_bnxPosImportRun_(payload); } finally { lock.releaseLock(); }
 }
 
 function bnxi24_bnxPosImportRun_(payload) {
-  var C = BNXI24, tdb = bnxi24_tdb_(), mdb = bnxi24_masterSS_(), REIMPORT = payload.mode === 'reimport';
+  var C = BNXI24_CUR_ || BNXI24, tdb = bnxi24_tdb_(), mdb = bnxi24_masterSS_(), REIMPORT = payload.mode === 'reimport';
   var NOW = Utilities.formatDate(new Date(), tdb.getSpreadsheetTimeZone(), 'yyyy-MM-dd HH:mm:ss');
   var bills = (payload.bills || []).filter(function (b) { return b && /\//.test(String(b.invoiceNumber || '')); });
   var lines = (payload.lines || []).filter(function (l) { return l && l.invoiceNumber && l.itemName; });
@@ -16016,11 +16173,16 @@ function bnxi24_bnxPosImportRun_(payload) {
 
   /* existing bills: an IMPORTED bill (BILL_ID IMP…) is skipped on Import and replaced on Re-import.
      A bill made in the ERP with the same number blocks it, unless that ERP bill is cancelled/void. */
-  var bmEx = bnxi24_readSheet_(tdb, 'BILL_MASTER', 'BILL_ID', ['BILL_ID', 'BILL_NUMBER', 'BILL_STATUS']);
+  var bmEx = bnxi26_findBills_(tdb,bills); var phase27=Date.now();
   var have = {};
+  var billDay = {}; bills.forEach(function (b) { var p = bnxi24_dtp_(b.invoiceDate); if (p) billDay[String(b.invoiceNumber).trim()] = p.date; });
+  var dayGap = function (a, b) { var x = Date.parse(String(a).slice(0, 10)), y = Date.parse(String(b).slice(0, 10)); return isFinite(x) && isFinite(y) ? Math.abs(x - y) / 864e5 : 0; };
+  var tzI = tdb.getSpreadsheetTimeZone();
   bmEx.rows.forEach(function (r) {
     if (!r.BILL_NUMBER) return;
     var no = String(r.BILL_NUMBER).trim(), id = String(r.BILL_ID), dead = /CANCEL|VOID|DELETED/i.test(String(r.BILL_STATUS || ''));
+    var rd = r.BILL_DATE instanceof Date ? Utilities.formatDate(r.BILL_DATE, tzI, 'yyyy-MM-dd') : String(r.BILL_DATE || '');
+    if (rd && billDay[no] && dayGap(rd, billDay[no]) > 1) return;   /* same number on a different date = a different bill (ZM / SW numbers repeat) */
     var h = have[no] = have[no] || { imp: [], erp: [] };
     if (/^IMP/.test(id)) h.imp.push(id); else if (!dead) h.erp.push(id);
   });
@@ -16033,6 +16195,7 @@ function bnxi24_bnxPosImportRun_(payload) {
     if (h && h.imp.length) { if (!REIMPORT) { skipped.push(no); return; } replace = replace.concat(h.imp); }
     todo.push(b);
   });
+  if (!todo.length) return {success: !conflicts.length, error: conflicts.length ? 'LIVE_BILL_CONFLICT: '+conflicts.join(', ') : '', bills:0, imported:[], skipped:skipped, conflicts:conflicts, replaced:0, warnings:warn, checks:[], written:[], dryRun:!!payload.dryRun};
   var linesBy = {};
   lines.forEach(function (l) { var no = String(l.invoiceNumber).trim(); (linesBy[no] = linesBy[no] || []).push(l); });
 
@@ -16048,13 +16211,13 @@ function bnxi24_bnxPosImportRun_(payload) {
   if (al) al.rows.forEach(function (r) { if (r.ALIAS_NAME && r.ITEM_ID && String(r.STATUS || r.IS_ACTIVE || 'ACTIVE').toUpperCase() !== 'INACTIVE') alias[bnxi24_K_(r.ALIAS_NAME)] = r.ITEM_ID; });
   var cat = {}, ct = bnxi24_readSheet_(mdb, 'CATEGORY_MASTER', 'CATEGORY_ID');
   if (ct) ct.rows.forEach(function (r) { if (r.CATEGORY_ID) cat[r.CATEGORY_ID] = r.CATEGORY_NAME; });
-  var learned = {}, oi = bnxi24_readSheet_(tdb, 'ORDER_ITEMS', 'ORDER_ITEM_ID', ['ITEM_ID', 'ITEM_NAME']);
-  if (oi) oi.rows.forEach(function (r) { if (r.ITEM_ID && imById[r.ITEM_ID]) learned[bnxi24_K_(r.ITEM_NAME)] = r.ITEM_ID; });
+  var learned = {}, needLearned=lines.some(function(l){var k=bnxi24_K_(l.itemName),ns=bnxi24_K_(String(l.itemName).trim()+' '+(l.size||''));return !(imByK[k]||imByK[ns]||alias[k]||alias[ns]);}), oi = null;
+  if (needLearned) learned = bnxi27_learned_(tdb, lines, imById, imByK, alias);
 
   var CUS = bnxi24_readSheet_(mdb, 'CUSTOMER_MASTER', 'CUSTOMER_ID').rows.filter(function (r) { return r.CUSTOMER_ID; });
   var byPh = {}, byNm = {}, maxCus = 0;
   CUS.forEach(function (r) {
-    var ph = String(r.PHONE || '').replace(/\bnxi24_D/g, '').slice(-10); if (ph) byPh[ph] = r;
+    var ph = String(r.PHONE || '').replace(/\D/g, '').slice(-10); if (ph) byPh[ph] = r;
     byNm[bnxi24_K_(r.CUSTOMER_NAME)] = byNm[bnxi24_K_(r.CUSTOMER_NAME)] || r;
     var m = String(r.CUSTOMER_ID).match(/^CUS(\d+)$/); if (m) maxCus = Math.max(maxCus, +m[1]);
   });
@@ -16062,9 +16225,9 @@ function bnxi24_bnxPosImportRun_(payload) {
   /* item matching */
   var newItems = {}, newItemList = [], matchStat = {};
   function bnxi24_grpOfLine(l) {
-    var f = [['barAmount', 'GRP00003'], ['foodAmount', 'GRP00001'], ['beverageAmount', 'GRP00002'], ['tobaccoAmount', 'GRP00006']];
+    var f = [['barAmount', C.GID.LIQUOR], ['foodAmount', C.GID.FOOD], ['beverageAmount', C.GID.BEVERAGE], ['tobaccoAmount', C.GID.HUKKA]];
     for (var i = 0; i < f.length; i++) if (bnxi24_N_(l[f[i][0]]) > 0) return f[i][1];
-    return /LIIT|WHISK|VODKA|RUM|GIN|BEER|WINE|ML\b/i.test(String(l.itemName)) ? 'GRP00003' : 'GRP00001';
+    return /LIIT|WHISK|VODKA|RUM|GIN|BEER|WINE|ML\b/i.test(String(l.itemName)) ? C.GID.LIQUOR : C.GID.FOOD;
   }
   function bnxi24_itemFor(l) {
     var nm = String(l.itemName).trim(), ns = bnxi24_K_(nm + ' ' + (l.size || '')), k = bnxi24_K_(nm), id = null, how = '';
@@ -16074,9 +16237,8 @@ function bnxi24_bnxPosImportRun_(payload) {
     else if (learned[k]) { id = learned[k]; how = 'learned'; }
     else if (newItems[k]) { id = newItems[k].ITEM_ID; how = 'NEW'; }
     else {
-      chk.push('Unmatched master item: '+nm+' '+String(l.size||''));
       var g = bnxi24_grpOfLine(l), tb = taxBy[g] || {}, tax = Object.keys(tb).sort(function (a, b) { return tb[b] - tb[a]; })[0] || '';
-      maxItm++; id = 'ITM' + bnxi24_pad_(maxItm, 5); how = 'NEW'; var bar = g === 'GRP00003';
+      maxItm++; id = 'ITM' + bnxi24_pad_(maxItm, 5); how = 'NEW'; var bar = g === C.GID.LIQUOR;
       newItems[k] = { ITEM_ID: id, CLIENT_ID: C.CLIENT_ID, ITEM_NAME: nm, SELLING_RATE: bnxi24_N_(l.rate), TAX_ID: tax, IS_ACTIVE: true, CREATED_AT: NOW, UPDATED_AT: NOW,
         KITCHEN: bar ? 'BAR' : 'KITCHEN', IS_BAR: bar ? 1 : 0, ITEM_GROUP_ID: g, MENU_SECTION: C.GRP[g], MENU_ACTIVE: true, MENU_TYPE: bar ? 'BAR' : 'RESTAURANT', IMAGE_SEARCH_QUERY: nm + ' restaurant' };
       newItemList.push(newItems[k]);
@@ -16088,8 +16250,8 @@ function bnxi24_bnxPosImportRun_(payload) {
   /* customers */
   var newCus = [];
   function bnxi24_custFor(b) {
-    var nm = String(b.customerName || C.DEFAULT_CUSTOMER_NAME).trim(), ph = String(b.customerPhone || '').replace(/\bnxi24_D/g, '').slice(-10), k = bnxi24_K_(nm);
-    if ((k === bnxi24_K_(C.DEFAULT_CUSTOMER_NAME) || k === '') && !ph) return [C.DEFAULT_CUSTOMER_ID, C.DEFAULT_CUSTOMER_NAME, ''];
+    var nm = String(b.customerName || C.DEFAULT_CUSTOMER_NAME).trim(), ph = String(b.customerPhone || '').replace(/\D/g, '').slice(-10), k = bnxi24_K_(nm);
+    if ((k === bnxi24_K_(C.DEFAULT_CUSTOMER_NAME) || k === '') && !ph) { if (C.DEFAULT_CUSTOMER_ID) return [C.DEFAULT_CUSTOMER_ID, C.DEFAULT_CUSTOMER_NAME, '']; nm = C.DEFAULT_CUSTOMER_NAME; k = bnxi24_K_(nm); }
     if (ph && byPh[ph]) return [byPh[ph].CUSTOMER_ID, byPh[ph].CUSTOMER_NAME, ph];
     if (byNm[k]) return [byNm[k].CUSTOMER_ID, byNm[k].CUSTOMER_NAME, ph];
     maxCus++; var r = { CUSTOMER_ID: 'CUS' + bnxi24_pad_(maxCus, 5), CLIENT_ID: C.CLIENT_ID, LOCATION_ID: C.LOCATION_ID, CUSTOMER_NAME: nm, PHONE: ph, CUSTOMER_TYPE: 'Individual', IS_ACTIVE: true, CREATED_AT: NOW, SOURCE: 'POS_IMPORT' };
@@ -16111,20 +16273,28 @@ function bnxi24_bnxPosImportRun_(payload) {
     OM.push({ ORDER_ID: oid, CLIENT_ID: C.CLIENT_ID, LOCATION_ID: C.LOCATION_ID, ORDER_NUMBER: no, ORDER_SOURCE: 'POS_IMPORT', ORDER_TYPE: 'DINEIN', TABLE_ID: b.tableName, CUSTOMER_ID: cid, PAX: bnxi24_N_(b.pax),
       ORDER_DATE: bd.date, ORDER_TIME: st.time, ORDER_STATUS: 'COMPLETED', SPECIAL_INSTRUCTIONS: src, CREATED_AT: bd.date, UPDATED_AT: bd.dt, CREATED_BY: 'HISTORICAL_IMPORT', CUSTOMER_NAME: cnm, CUSTOMER_MOBILE: ph || '' });
     var gross = 0, disc = 0, tax = 0, linesum = 0, ls = linesBy[no] || [];
-    if (!ls.length) warn.push(no + ': no item lines in the Bill Wise Item wise file');
+    if (!ls.length) chk.push(no + ': no item lines in the Bill Wise Item wise file');
+    /* 2026-12-03: on some PAID bills the POS export puts every item in the NC column (qty 0, NC qty n, line net 0).
+       The bill header still has the real amount, tax and payments, so the item amounts are shared out from it. */
+    var aft0 = bnxi24_N_(b.totalAmountAfterDiscount), W0 = 0;
+    var ALLOC = !isNC && ls.length && aft0 > 0 && ls.every(function (l) { return bnxi24_N_(l.qty) === 0 && bnxi24_N_(l.netAmount) === 0; });
+    if (ALLOC) { ls.forEach(function (l) { W0 += bnxi24_N_(l.ncQty) * bnxi24_N_(l.rate); }); if (!(W0 > 0)) ALLOC = false; else warn.push(no + ': item amounts shared out from the bill total (POS export did not split NC / charged items)'); }
+    var allocLeft = aft0;
     ls.forEach(function (l, i0) {
       var i = i0 + 1, m = bnxi24_itemFor(l), it = m.it || {};
       var g = it.ITEM_GROUP_ID || bnxi24_grpOfLine(l), gn = C.GRP[g] || 'FOOD';
       var catn = cat[it.MENU_CATEGORY_ID] || (gn + ' SALES');
       var q = bnxi24_N_(l.qty), nq = bnxi24_N_(l.ncQty), rate = bnxi24_N_(l.rate), fixnc = false;
-      if (!isNC && q === 0 && nq > 0 && (bnxi24_N_(l.itemDiscount) > 0 || bnxi24_N_(l.taxAmount) > 0)) chk.push(no+': ambiguous charged/NC quantity for '+l.itemName); // preserve source quantities; do not invent a correction
+      if (ALLOC) { q = nq; nq = 0; }
+      else if (!isNC && q === 0 && nq > 0 && (bnxi24_N_(l.itemDiscount) > 0 || bnxi24_N_(l.taxAmount) > 0)) chk.push(no+': ambiguous charged/NC quantity for '+l.itemName); // preserve source quantities; do not invent a correction
       // // export marked a PAID line as NC
       var amt = q * rate, d = q > 0 ? bnxi24_N_(l.itemDiscount) + bnxi24_N_(l.specialDiscount) : 0, ncv = nq * rate, tx = q > 0 ? bnxi24_N_(l.taxAmount) : 0;
+      if (ALLOC) { var share = i0 === ls.length - 1 ? bnxi24_R2_(allocLeft) : bnxi24_R2_(aft0 * amt / W0); allocLeft -= share; d = bnxi24_R2_(amt - share); tx = bnxi24_N_(l.taxAmount); fixnc = true; }
       var net = fixnc ? bnxi24_R2_(amt - d + tx) : bnxi24_N_(l.netAmount), taxable = bnxi24_R2_(amt - d);
-      var tr = taxable > 0 ? tx / taxable * 100 : (g === 'GRP00001' ? 5 : 0);
+      var tr = taxable > 0 ? tx / taxable * 100 : (g === C.GID.FOOD ? 5 : 0);
       if (taxable > 0) tr = [0, 5, 12, 18, 28, 40].reduce(function (a, b) { return Math.abs(b - tr) < Math.abs(a - tr) ? b : a; });
       var note = 'Source size ' + (l.size || '') + '; charged qty ' + q + '; NC qty ' + nq + '; ' + (l.itemRemarks || '') +
-        (m.how === 'name' || m.how === 'name+size' ? '' : '; matched ' + m.how) + (fixnc ? '; export showed NC qty but bill is paid — counted as charged' : '');
+        (m.how === 'name' || m.how === 'name+size' ? '' : '; matched ' + m.how) + (fixnc ? '; POS export did not split NC / charged items - amount shared out from the bill total' : '');
       var oii = P + '-I-' + s + '-' + bnxi24_pad_(i, 3), qty = q + nq;
       OI.push({ ORDER_ITEM_ID: oii, ORDER_ID: oid, ITEM_ID: m.id, SEQUENCE: i, ITEM_NAME: String(l.itemName).trim(), ITEM_CATEGORY: catn, QUANTITY: qty, UNIT_ID: 'UNT00001', RATE: rate,
         LINE_DISCOUNT: bnxi24_R2_(d + ncv), ITEM_TAX_RATE: tr / 100, ITEM_TAX: tx, LINE_TOTAL: net, SPECIAL_INSTRUCTIONS: note, ITEM_STATUS: 'COMPLETED', CREATED_AT: st.dt, ITEM_GROUP_ID: g, ITEM_GROUP_NAME: gn, CATEGORY_ID: it.MENU_CATEGORY_ID || '' });
@@ -16162,6 +16332,7 @@ function bnxi24_bnxPosImportRun_(payload) {
     bnxi24_D.TAX += tamt + sct; bnxi24_D.BILLS += 1; bnxi24_D.NET_SALE += total; bnxi24_D.OTHERS += sc; bnxi24_D.ROUND_OFF += ro;
   });
 
+  Logger.log('[IMPORT-v27] mapping/build ms='+ (Date.now()-phase27)+' bills='+todo.length+' lines='+lines.length);
   /* summary */
   var days = Object.keys(dsr).sort().map(function (d) { var x = dsr[d]; return d + ': ' + x.BILLS + ' bills · ₹' + bnxi24_R2_(x.NET_SALE) + ' (Cash ' + bnxi24_R2_(x.CASH) + ' · Card ' + bnxi24_R2_(x.CARD) + ' · UPI ' + bnxi24_R2_(x.ONLINE) + ' · Credit ' + bnxi24_R2_(x.CREDIT) + ')'; });
   var res = {
@@ -16178,6 +16349,7 @@ function bnxi24_bnxPosImportRun_(payload) {
   /* re-import: remove the old imported copy (all 6 sheets) and take its figures out of the DSR bnxi24_day row */
   if (replace.length) { var rm = bnxi24_removeImported_(tdb, replace); res.written.push(rm.msg); res.written.push(bnxi24_writeDsr_(tdb, rm.dsr)); }
 
+  var write27=Date.now();
   /* write — masters first so every ITEM_ID / CUSTOMER_ID exists before the bills */
   if (newItemList.length) res.written.push('MASTER ' + bnxi24_appendRows_(mdb, 'ITEM_MASTER', 'ITEM_ID', newItemList));
   if (newCus.length) res.written.push('MASTER ' + bnxi24_appendRows_(mdb, 'CUSTOMER_MASTER', 'CUSTOMER_ID', newCus));
@@ -16185,6 +16357,7 @@ function bnxi24_bnxPosImportRun_(payload) {
    ['PAYMENT_MASTER', 'PAYMENT_ID', PAY], ['SALES_LEDGER', 'SALES_LEDGER_ID', SL]].forEach(function (x) { res.written.push(bnxi24_appendRows_(tdb, x[0], x[1], x[2])); });
   res.written.push(bnxi24_writeDsr_(tdb, dsr));
   SpreadsheetApp.flush();
+  Logger.log('[IMPORT-v27] write ms='+ (Date.now()-write27));
   return res;
 }
 
@@ -16203,11 +16376,10 @@ function bnxi24_writeDsr_(ss, dsr) {
     var x = dsr[d];
     if (idx[d] !== undefined) {
       var row = t.hr + 1 + idx[d], cur = t.rows[idx[d]];
-      F.concat(['ITEM_SALES_TOTAL']).forEach(function (f) {
-        var c = t.hdr.indexOf(f); if (c < 0) return;
-        var add_ = f === 'ITEM_SALES_TOTAL' ? x.BEVERAGE + x.FOOD + x.HUKKA + x.LIQUOR : x[f];
-        t.sh.getRange(row, c + 1).setValue(bnxi24_R2_(bnxi24_N_(cur[f]) + add_));
-      });
+      var cells=[];
+      F.concat(['ITEM_SALES_TOTAL']).forEach(function(f){var c=t.hdr.indexOf(f);if(c<0)return;var delta=f==='ITEM_SALES_TOTAL'?x.BEVERAGE+x.FOOD+x.HUKKA+x.LIQUOR:x[f];cells.push([c,bnxi24_R2_(bnxi24_N_(cur[f])+delta)]);});
+      cells.sort(function(a,b){return a[0]-b[0];});
+      for(var k=0;k<cells.length;){var start=cells[k][0], vals=[cells[k++][1]];while(k<cells.length&&cells[k][0]===start+vals.length)vals.push(cells[k++][1]);t.sh.getRange(row,start+1,1,vals.length).setValues([vals]);}
       upd++;
     } else {
       var o = { BUSINESS_DATE: d, ITEM_SALES_TOTAL: bnxi24_R2_(x.BEVERAGE + x.FOOD + x.HUKKA + x.LIQUOR) };
@@ -16283,10 +16455,10 @@ function bnxAssetSyncV25_(session,p,action){
          what the dashboard already has. The stamp is now kept in a script property (+_AT): when the dashboard's copy is current
          the answer is "unchanged" with NO Drive read. Small documents are also cached 6 h. Legacy files are read once to learn
          their stamp. */
-      var data={},cache=CacheService.getScriptCache();
+      var data={},cache=CacheService.getScriptCache(), assetProps=props.getProperties();
       keys.forEach(function(key){
-        if(!props.getProperty(prefix+key))return;
-        var at=props.getProperty(prefix+key+'_AT');
+        if(!assetProps[prefix+key])return;
+        var at=assetProps[prefix+key+'_AT'];
         if(at&&p.have&&String(p.have[key])===at){data[key]={unchanged:true,updatedAt:at};return;}
         var hit=at?cache.get('ca25_'+cid+'_'+key+'_'+at):null;
         if(hit){try{data[key]=JSON.parse(hit);return;}catch(e){}}
@@ -19095,3 +19267,30 @@ function RUN_682_TriggerAudit(){
  Logger.log(JSON.stringify({build:'V682',triggers:rows,groups:counts,note:'Counts are candidates only; different schedules may be intentional. Only current owner triggers visible.'}));
 }
 function RUN_682_PauseOptionalWarmup(){var n=0;ScriptApp.getProjectTriggers().forEach(function(t){if(t.getHandlerFunction()==='bnxWarm_'&&t.getEventType()===ScriptApp.EventType.CLOCK){ScriptApp.deleteTrigger(t);n++;}});Logger.log('[V682] Optional warmup triggers removed: '+n);}
+
+// V26 exact invoice lookup, no full historical object materialization.
+function bnxi26_findBills_(ss,bills){
+ var sh=ss.getSheetByName('BILL_MASTER'),lr=sh.getLastRow(),lc=sh.getLastColumn();
+ var top=sh.getRange(1,1,Math.min(5,lr),lc).getDisplayValues(),hr=0,h;
+ for(var i=0;i<top.length;i++){h=top[i].map(bnxi24_H_);if(h.indexOf('BILL_ID')>=0&&h.indexOf('BILL_NUMBER')>=0){hr=i+1;break;}}
+ if(!hr||h.indexOf('BILL_STATUS')<0)throw new Error('BILL_MASTER headers missing');
+ if(lr<=hr)return {rows:[]};
+ var wanted=new Set(bills.map(function(b){return String(b.invoiceNumber).trim();})), rows=[];
+ // One narrow column read, then fetch only matching rows; preserve exact existing trim semantics.
+ var c=h.indexOf('BILL_NUMBER'), vals=sh.getRange(hr+1,c+1,lr-hr,1).getValues(),hits=[];
+ vals.forEach(function(v,i){if(wanted.has(String(v[0]).trim()))hits.push(hr+1+i);});
+ for(var j=0;j<hits.length;){var start=hits[j],end=start;j++;while(j<hits.length&&hits[j]===end+1){end=hits[j++];}sh.getRange(start,1,end-start+1,lc).getValues().forEach(function(v){rows.push({BILL_ID:v[h.indexOf('BILL_ID')],BILL_NUMBER:v[c],BILL_STATUS:v[h.indexOf('BILL_STATUS')],BILL_DATE:h.indexOf('BILL_DATE')>=0?v[h.indexOf('BILL_DATE')]:''});});}
+ return {rows:rows};
+}
+function RUN_IMPORT_V26_STATUS(){var v=CacheService.getScriptCache().get('bnxtl_v1_CL00010')||'',p=v.split('|');Logger.log(JSON.stringify({build:'IMPORT-v26',lockHeld:!!v,action:p[1]||'',ageSeconds:p[2]?Math.round((Date.now()-Number(p[2]))/1000):0}));}
+
+// V27: narrow historical lookup, retain last matching historical item mapping.
+function bnxi27_learned_(ss,lines,imById,imByK,alias){
+ var wanted=new Set(); lines.forEach(function(l){var k=bnxi24_K_(l.itemName),ns=bnxi24_K_(String(l.itemName).trim()+' '+(l.size||''));if(!(imByK[k]||imByK[ns]||alias[k]||alias[ns]))wanted.add(k);});
+ var sh=ss.getSheetByName('ORDER_ITEMS'),out=Object.create(null);if(!sh||!wanted.size)return out;
+ var lr=sh.getLastRow(),lc=sh.getLastColumn();if(!lr||!lc)return out;var top=sh.getRange(1,1,Math.min(5,lr),lc).getDisplayValues(),hr=0,h;
+ for(var i=0;i<top.length;i++){h=top[i].map(bnxi24_H_);if(h.indexOf('ORDER_ITEM_ID')>=0&&h.indexOf('ITEM_ID')>=0&&h.indexOf('ITEM_NAME')>=0){hr=i+1;break;}}
+ if(!hr||lr<=hr)return out;var names=sh.getRange(hr+1,h.indexOf('ITEM_NAME')+1,lr-hr,1).getValues(),ids=sh.getRange(hr+1,h.indexOf('ITEM_ID')+1,lr-hr,1).getValues();
+ for(var j=names.length-1;j>=0&&wanted.size;j--){var k=bnxi24_K_(names[j][0]),id=ids[j][0];if(wanted.has(k)&&id&&imById[id]){out[k]=id;wanted.delete(k);}}return out;
+}
+function RUN_IMPORT_V27_STATUS(){var v=CacheService.getScriptCache().get('bnxtl_v1_CL00010')||'',p=v.split('|');Logger.log(JSON.stringify({build:'IMPORT-v27',lockHeld:!!v,action:p[1]||'',ageSeconds:p[2]?Math.round((Date.now()-Number(p[2]))/1000):0}));}
