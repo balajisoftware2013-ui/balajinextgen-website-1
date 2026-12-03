@@ -2237,6 +2237,11 @@ function bnxCoreDoPost_(e) {
       if (typeof bnxHrSync_ !== 'function') return respondJson({ success: false, error: 'hr-sync.gs is not in this Apps Script project' });
       return respondJson(bnxHrSync_(session, String(action), payload));
     }
+    /* 2026-12-03 bank sheets → client TRANSACTION DB (auto), pending list for TallySync, posted status (bank-sync-plus.gs) */
+    if (/^BSYNC2_[A-Z]+$/.test(String(action))) {
+      if (typeof bnxBs2_ !== 'function') return respondJson({ success: false, error: 'bank-sync-plus.gs is not in this Apps Script project' });
+      return respondJson(bnxBs2_(session, String(action), payload));
+    }
     /* 2026-12-03 Super Admin console: inbox (enquiries, demo requests, job applications, client messages) + module switches (sa-console.gs) */
     if (/^(SA_(INBOX|FEATURES)_[A-Z]+|SUPPORT_MSG_(SEND|MY)|CLIENT_FEATURES_GET)$/.test(String(action))) {
       if (typeof bnxSaConsole_ !== 'function') return respondJson({ success: false, error: 'sa-console.gs is not in this Apps Script project' });
