@@ -47,8 +47,28 @@ function bnxBs2Me_() { try { return Session.getEffectiveUser().getEmail() || '';
 function bnxBs2State_(cid) {
   var cfg = bnxBsCfg_(cid), x = bnxBs2Extra_(cid), last = {};
   try { last = JSON.parse(PropertiesService.getScriptProperties().getProperty('BNX_BS2_LAST_' + cid) || PropertiesService.getScriptProperties().getProperty('BNX_BSYNC_LAST_' + cid) || '{}'); } catch (e) {}
-  var pend = {}; try { pend = bnxBs2Counts_(cid, cfg.since); } catch (e) {}
-  return { cfg: cfg, extra: x, shareWith: bnxBs2Me_(), autoRunning: bnxBs2TriggerOn_(false), last: last, pending: pend };
+  var pend = {}; try { pend = bnxBs2CountsCached_(cid, cfg.since); } catch (e) {}
+  return { cfg: cfg, extra: x, shareWith: bnxBs2Me_(), autoRunning: bnxBs2TrigFlag_(), last: last, pending: pend, saved: bnxBs2Where_(cid) };
+}
+/* where the bank entries are kept: the client's own TRANSACTION DB (no spreadsheet is opened for this) */
+function bnxBs2Where_(cid) {
+  var id = ''; try { id = (bnxGetClientDbIds_(cid) || {}).TRANSACTION || ''; } catch (e) {}
+  return { db: 'TRANSACTION', id: id, url: id ? 'https://docs.google.com/spreadsheets/d/' + id + '/edit' : '', register: 'BANK_TXN_REGISTER', posted: 'BANK_TALLY_STATUS', swift: ['Swift_Transaction Report', 'Swift_Settlement Report'] };
+}
+/* speed: the waiting-to-post count reads the whole register, so it is kept for 10 min and cleared on sync / save / post */
+function bnxBs2CountsCached_(cid, since) {
+  var c = CacheService.getScriptCache(), k = 'bs2cnt_' + cid + '_' + since, v = c.get(k);
+  if (v) { try { return JSON.parse(v); } catch (e) {} }
+  var r = bnxBs2Counts_(cid, since); try { c.put(k, JSON.stringify(r), 600); } catch (e) {}
+  return r;
+}
+function bnxBs2CountsDrop_(cid) { try { CacheService.getScriptCache().remove('bs2cnt_' + cid + '_' + bnxBsCfg_(cid).since); } catch (e) {} }
+/* speed: getProjectTriggers() is slow; remember the answer for 6 h */
+function bnxBs2TrigFlag_() {
+  var c = CacheService.getScriptCache(), v = c.get('bs2trig');
+  if (v) return v === '1';
+  var on = bnxBs2TriggerOn_(false); try { c.put('bs2trig', on ? '1' : '0', 21600); } catch (e) {}
+  return on;
 }
 function bnxBs2Save_(session, cid, p) {
   var c = p.cfg || {};
@@ -71,11 +91,13 @@ function bnxBs2Save_(session, cid, p) {
   x.company = String(c.company || '').trim().slice(0, 120);   /* this client's company name in the accounting software */
   PropertiesService.getScriptProperties().setProperty('BNX_BS2_' + cid, JSON.stringify(x));
   if (x.auto) bnxBs2TriggerOn_(true);
+  bnxBs2CountsDrop_(cid);
   return { success: true, data: bnxBs2State_(cid) };
 }
 function bnxBs2TriggerOn_(make) {
   var has = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'bnxBs2Tick_'; });
   if (!has && make) { ScriptApp.newTrigger('bnxBs2Tick_').timeBased().everyHours(1).create(); has = true; }
+  try { CacheService.getScriptCache().put('bs2trig', has ? '1' : '0', 21600); } catch (e) {}
   return has;
 }
 /* find a tab by name; small spelling differences allowed ("VasnnSwifttrn" = "VannsSwiftTrn") */
@@ -99,7 +121,7 @@ function bnxBs2Run_(session, cid, what) {
   out.bank = r.data && r.data.bank; out.sweep = r.data && r.data.sweep;
   var x = bnxBs2Extra_(cid);
   if (x.swift && what !== 'bank') { try { out.swift = bnxBs2Swift_(cid, x.swift, bnxBsCfg_(cid).since); } catch (e) { out.swift = { errors: [String(e.message || e)] }; } }
-  try { out.pending = bnxBs2Counts_(cid, bnxBsCfg_(cid).since); } catch (e) {}
+  try { bnxBs2CountsDrop_(cid); out.pending = bnxBs2CountsCached_(cid, bnxBsCfg_(cid).since); } catch (e) {}
   try { PropertiesService.getScriptProperties().setProperty('BNX_BS2_LAST_' + cid, JSON.stringify(out).slice(0, 8000)); } catch (e) {}
   return out;
 }
@@ -210,6 +232,7 @@ function bnxBs2Mark_(session, cid, p) {
       n++;
     });
     if (add.length) sh.getRange(sh.getLastRow() + 1, 1, add.length, add[0].length).setValues(add);
+    bnxBs2CountsDrop_(cid);
     return { success: true, data: { marked: n } };
   } finally { lock.releaseLock(); }
 }
