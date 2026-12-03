@@ -68,6 +68,7 @@ function bnxBs2Save_(session, cid, p) {
   }
   if (errs.length) return { success: false, error: errs.join(' · ') };
   x.auto = !!c.auto;
+  x.company = String(c.company || '').trim().slice(0, 120);   /* this client's company name in the accounting software */
   PropertiesService.getScriptProperties().setProperty('BNX_BS2_' + cid, JSON.stringify(x));
   if (x.auto) bnxBs2TriggerOn_(true);
   return { success: true, data: bnxBs2State_(cid) };
@@ -195,7 +196,7 @@ function bnxBs2Pending_(cid, p) {
   var posted = bnxBs2Posted_(cid), rows = bnxBs2Rows_(cid, since, acc).filter(function (r) { var s = posted[r.key]; return p.all || !(s && s.st === 'POSTED'); });
   rows.sort(function (a, b) { return (a.date + a.time).localeCompare(b.date + b.time); });
   var lim = Math.min(Number(p.limit) || 5000, 20000);
-  return { account: acc, ledger: x.ledgers[acc] || '', since: since, total: rows.length, rows: rows.slice(0, lim), accounts: cfg.bank.map(function (b) { return { account: b.account || b.tab, ledger: x.ledgers[b.account || b.tab] || '' }; }) };
+  return { account: acc, ledger: x.ledgers[acc] || '', company: x.company || '', since: since, total: rows.length, rows: rows.slice(0, lim), accounts: cfg.bank.map(function (b) { return { account: b.account || b.tab, ledger: x.ledgers[b.account || b.tab] || '' }; }) };
 }
 function bnxBs2Mark_(session, cid, p) {
   var items = Array.isArray(p.items) ? p.items.slice(0, 5000) : []; if (!items.length) return { success: false, error: 'items required' };
