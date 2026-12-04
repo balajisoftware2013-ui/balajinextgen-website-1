@@ -753,6 +753,11 @@ function bnxVoucherFastSelfTest() {
   ACT.STAFF_ACCESS_RIGHTS_GET = function (s, p) { return bnxStaffRightsGet_(s, p || {}); }; FN.STAFF_ACCESS_RIGHTS_GET = 'bnxStaffRightsGet_';
   ACT.STAFF_ACCESS_RIGHTS_SAVE = function (s, p) { return bnxStaffRightsSave_(s, p || {}); }; FN.STAFF_ACCESS_RIGHTS_SAVE = 'bnxStaffRightsSave_';
   ACT.MY_ACCESS = function (s, p) { return bnxMyAccess_(s, p || {}); }; FN.MY_ACCESS = 'bnxMyAccess_';
+  /* 2026-12-04: WhatsApp group (Meta Groups API) for DSR / reports — wa-groups.gs */
+  ACT.WA_GROUP_LIST = function (s, p) { return bnxWaGroupList_(s, p || {}); }; FN.WA_GROUP_LIST = 'bnxWaGroupList_';
+  ACT.WA_GROUP_CREATE = function (s, p) { return bnxWaGroupCreate_(s, p || {}); }; FN.WA_GROUP_CREATE = 'bnxWaGroupCreate_';
+  ACT.WA_GROUP_SET = function (s, p) { return bnxWaGroupSet_(s, p || {}); }; FN.WA_GROUP_SET = 'bnxWaGroupSet_';
+  ACT.WA_GROUP_SEND = function (s, p) { return bnxWaGroupSend_(s, p || {}); }; FN.WA_GROUP_SEND = 'bnxWaGroupSend_';
   ACT.GET_CRM_TRANSACTIONS = function(s,p){ return bnxGuestTotalsHistory50_(s,p||{}); };
   (function(base){ ACT.GET_CRM_CUSTOMERS=function(s,p){var r=base(s,p); if(!r.success||p&&p.historyTotals===false)return r; var hist=bnxGuestTotalsHistory50_(s,{max:20000}); if(!hist.success)return hist; var totals={}; hist.data.forEach(function(t){if(!/^(ORDER|BILL)$/.test(String(t.TYPE).toUpperCase()))return; var m=bnxGuestMobile50_(t);if(!m)return;var a=totals[m]||(totals[m]={n:0,v:0});a.n++;a.v+=Number(t.AMOUNT)||0;});r.data.forEach(function(g){var a=totals[bnxGuestMobile50_(g)];if(a){g.TOTAL_ORDERS=a.n;g.TOTAL_SPEND=Math.round(a.v*100)/100;}});r.historyLimited=hist.historyLimited;return r;};})(ACT.GET_CRM_CUSTOMERS);
   FN.MENU_SECTION_PHOTO = 'bnxSecPhotoAction_';
@@ -4817,15 +4822,20 @@ function bnxSwiftUploadSave_(s, p) {
     w = th.length;
     var n = sh.getLastRow(), cur = n > 1 ? sh.getRange(2, 1, n - 1, w).getValues() : [];
     var tId = tn.indexOf('transactionid'), tSd = tn.indexOf('settlementdate'), tRr = tn.indexOf('rrn');
-    var keyOf = function (id, sd, rr) { id = String(id || '').trim(); var d = sd ? bnxBsDt_(sd, 'Asia/Kolkata').d : '';
-      return kind === 'transactions' ? id : (id ? id : 'R' + String(rr || '').trim()) + '|' + d; };
-    var at = {}; cur.forEach(function (r, i) { var k = keyOf(r[tId], tSd >= 0 ? r[tSd] : '', tRr >= 0 ? r[tRr] : ''); if (k && k !== '|') at[k] = i; });
+    /* 2026-12-04: settlements use the SAME key as the TransSweep sync (Transaction ID | type | amount) — the old key
+       (ID | settlement date) let the upload and the sync each add their own copy (1,485 duplicate rows at CL00010). */
+    var iTy = hn.indexOf('transactiontype'), iAm = hn.indexOf('transactionamount'), tTy = -1, tAm = -1;
+    var keyOf = function (id, sd, rr, ty, am) { id = String(id || '').trim(); if (kind === 'transactions') return id;
+      if (!id) { var d = sd ? bnxBsDt_(sd, 'Asia/Kolkata').d : ''; return 'R' + String(rr || '').trim() + '|' + d; }
+      return [id, String(ty || '').trim().toUpperCase(), Math.round(bnxBsNum_(am) * 100)].join('|'); };
+    tTy = tn.indexOf('transactiontype'); tAm = tn.indexOf('transactionamount');
+    var at = {}; cur.forEach(function (r, i) { var k = keyOf(r[tId], tSd >= 0 ? r[tSd] : '', tRr >= 0 ? r[tRr] : '', tTy >= 0 ? r[tTy] : '', tAm >= 0 ? r[tAm] : ''); if (k && k !== '|' && at[k] == null) at[k] = i; });
     var upd = kind === 'transactions' ? ['transactionstatus', 'settlementdate', 'settlementstatus'] : ['status', 'utrtransactionreferenceno', 'netsettlementamount'];
     var add = [], updated = 0, same = 0, skipped = 0, touched = {};
     var txt = function (v) { if (v == null) return ''; if (typeof v === 'number') return Math.abs(v) >= 1e9 ? v.toFixed(0) : String(v); return String(v).trim(); };
     R.forEach(function (row) {
       var id = txt(row[iId]); if (!id || id === '-' || /^transaction ?id$/i.test(id)) { skipped++; return; }
-      var k = keyOf(id, iSd >= 0 ? row[iSd] : '', iRr >= 0 ? row[iRr] : '');
+      var k = keyOf(id, iSd >= 0 ? row[iSd] : '', iRr >= 0 ? row[iRr] : '', iTy >= 0 ? row[iTy] : '', iAm >= 0 ? row[iAm] : '');
       if (at[k] != null) {
         var ci = at[k], ch = false;
         upd.forEach(function (u) { var a = hn.indexOf(u), b = tn.indexOf(u); if (a < 0 || b < 0) return; var nv = txt(row[a]), ov = cur[ci][b]; if (!nv || nv === '-') return;
