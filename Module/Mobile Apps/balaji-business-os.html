@@ -3482,7 +3482,7 @@ body.mode-accountant .owner-hint{display:none;}
       <button class="sa-chip" data-f="EXPIRED" onclick="saSetFilter('EXPIRED')">Expired</button>
       <button class="sa-chip" data-f="SOON" onclick="saSetFilter('SOON')">Ending ≤7d</button>
       <button class="sa-chip" data-f="TRIAL" onclick="saSetFilter('TRIAL')">Trial</button>
-      <button class="sa-chip" data-f="PAID" onclick="saSetFilter('PAID')">Paid</button>
+      <button class="sa-chip" data-f="PAID" onclick="saSetFilter('PAID')">Paid plans</button>
     </div>
     <div id="saMsg" style="font-size:12px;color:var(--sub);margin-bottom:6px;"></div>
     <div id="saClientList" style="max-height:48vh;overflow:auto;"></div>
@@ -5151,10 +5151,9 @@ function _flushPendingSyncBeforeLogout(maxWaitMs){
 // ROOT CAUSE of "cannot extend expired client": the old panel only edited
 // the Super Admin's OWN local SESSION (never the client's record on the
 // server), and "All Clients" was a placeholder toast. An expired client is
-// logged out on every login (enforceSessionExpiry), so the server value is
-// the only thing that matters. These actions write it there.
-// Backend actions required: SA_LIST_CLIENTS, SA_UPDATE_CLIENT (see
-// SuperAdmin_Plans.gs).
+// logged out on every login (enforceSessionExpiry), so the server value
+// (CLIENT_REGISTRY.PLAN_NAME / EXPIRY_DATE) is the only thing that matters.
+// Backend actions required: SA_LIST_CLIENTS, SA_UPDATE_CLIENT.
 let _saClients = [];
 let _saFilter = 'ALL';
 async function saCall(action, extra){
@@ -5163,16 +5162,18 @@ async function saCall(action, extra){
     headers:{'Content-Type':'text/plain'},
     body: JSON.stringify(Object.assign({action:action, saUser:_SA_USER, saPass:_SA_PASS}, extra||{}))});
   const out = await res.json();
-  if(!out.success) throw new Error(out.message || 'Request failed');
+  if(!out.success) throw new Error(out.message || out.error || 'Request failed');
   return out;
 }
+function _saIsTrial(c){ return String(c.plan||'TRIAL').toUpperCase() === 'TRIAL'; }
+function _saKey(c){ return String(c.rowKey != null ? c.rowKey : c.clientId); }
 function _saState(c){
+  const trial = _saIsTrial(c);
+  if(!c.trialEnd) return {key: trial?'TRIAL':'PAID', left:null, label:'No end date', color:'#c07a00'};
   const left = Math.ceil((Number(c.trialEnd) - Date.now())/86400000);
-  const paid = String(c.plan||'').toUpperCase() === 'PAID';
-  if(!c.trialEnd) return {key: paid?'PAID':'TRIAL', left:null, label: paid?'Paid':'Trial', color: paid?'#059669':'#c07a00'};
   if(left <= 0) return {key:'EXPIRED', left:left, label:'Expired '+Math.abs(left)+'d ago', color:'#dc2626'};
-  if(left <= 7) return {key:'SOON', left:left, label:left+'d left', color:'#dc2626', paid:paid};
-  return {key: paid?'PAID':'TRIAL', left:left, label:left+'d left', color: paid?'#059669':'#c07a00'};
+  if(left <= 7) return {key:'SOON', left:left, label:left+'d left', color:'#dc2626'};
+  return {key: trial?'TRIAL':'PAID', left:left, label:left+'d left', color: trial?'#c07a00':'#059669'};
 }
 function _saFmtDate(ms){
   if(!ms) return '—';
@@ -5196,7 +5197,8 @@ async function saLoadClients(){
     saRenderClients();
   }catch(err){
     if(gas){ gas.textContent = '✗ Error'; gas.className = 'sa-val red'; }
-    if(msg) msg.textContent = '⚠️ ' + (err.message||err) + (/Unknown action|not supported/i.test(err.message||'') ? ' — deploy SuperAdmin_Plans.gs first.' : '');
+    if(msg) msg.textContent = '⚠️ ' + (err.message||err) + (/Unknown action/i.test(err.message||'') ? ' — add SA_LIST_CLIENTS / SA_UPDATE_CLIENT to Code.gs and deploy a new version.' : '');
+    _saMarkFilter();
   }
 }
 function saRenderClients(){
@@ -5206,73 +5208,79 @@ function saRenderClients(){
   const st = _saClients.map(c=>({c:c, s:_saState(c)}));
   const set = (id,v)=>{ const e=document.getElementById(id); if(e) e.textContent=v; };
   set('sa_clients', st.length);
-  set('sa_active', st.filter(x=>String(x.c.plan||'').toUpperCase()==='PAID').length);
-  set('sa_trial', st.filter(x=>String(x.c.plan||'').toUpperCase()!=='PAID').length);
+  set('sa_active', st.filter(x=>!_saIsTrial(x.c)).length);
+  set('sa_trial', st.filter(x=>_saIsTrial(x.c)).length);
   set('sa_expiring', st.filter(x=>x.s.key==='EXPIRED').length);
   _saMarkFilter();
-  let rows = st.filter(x=>{
+  const rows = st.filter(x=>{
     if(_saFilter==='EXPIRED' && x.s.key!=='EXPIRED') return false;
     if(_saFilter==='SOON' && x.s.key!=='SOON') return false;
-    if(_saFilter==='TRIAL' && String(x.c.plan||'').toUpperCase()==='PAID') return false;
-    if(_saFilter==='PAID' && String(x.c.plan||'').toUpperCase()!=='PAID') return false;
+    if(_saFilter==='TRIAL' && !_saIsTrial(x.c)) return false;
+    if(_saFilter==='PAID' && _saIsTrial(x.c)) return false;
     if(!q) return true;
     return (String(x.c.bizName||'')+' '+String(x.c.mobile||'')+' '+String(x.c.clientId||'')).toLowerCase().indexOf(q) >= 0;
   });
   rows.sort((a,b)=> (a.s.left==null?9e9:a.s.left) - (b.s.left==null?9e9:b.s.left));
   if(!rows.length){ list.innerHTML = '<div style="padding:14px;text-align:center;color:var(--sub);font-size:12px;">No clients</div>'; return; }
   list.innerHTML = rows.map(x=>{
-    const c = x.c, s = x.s, id = _saEsc(c.clientId);
-    const paid = String(c.plan||'').toUpperCase()==='PAID';
+    const c = x.c, s = x.s, key = _saEsc(_saKey(c));
+    const trial = _saIsTrial(c);
     return '<div style="border:1px solid var(--border);border-radius:12px;padding:10px;margin-bottom:8px;">'
       + '<div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;">'
-      +   '<div><div style="font-weight:800;font-size:13px;">'+_saEsc(c.bizName||'Unnamed')+'</div>'
-      +   '<div style="font-size:11px;color:var(--sub);">'+id+(c.mobile?' · '+_saEsc(c.mobile):'')+'</div></div>'
-      +   '<div style="text-align:right;"><div style="font-weight:800;font-size:12px;color:'+s.color+';">'+(paid?'💎 Paid':'⏳ Trial')+' · '+s.label+'</div>'
+      +   '<div style="min-width:0;"><div style="font-weight:800;font-size:13px;">'+_saEsc(c.bizName||'Unnamed')+'</div>'
+      +   '<div style="font-size:11px;color:var(--sub);">'+_saEsc(c.clientId)+(c.mobile?' · '+_saEsc(c.mobile):'')+'</div></div>'
+      +   '<div style="text-align:right;flex:0 0 auto;"><div style="font-weight:800;font-size:12px;color:'+s.color+';">'+(trial?'⏳ ':'💎 ')+_saEsc(c.plan||'TRIAL')+' · '+s.label+'</div>'
       +   '<div style="font-size:11px;color:var(--sub);">Ends '+_saFmtDate(c.trialEnd)+'</div></div>'
       + '</div>'
       + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">'
-      +   '<button class="sa-chip" onclick="saExtend(\''+id+'\',7)">+7d</button>'
-      +   '<button class="sa-chip" onclick="saExtend(\''+id+'\',30)">+30d</button>'
-      +   '<button class="sa-chip" onclick="saExtend(\''+id+'\',90)">+90d</button>'
-      +   '<button class="sa-chip" onclick="saExtend(\''+id+'\',365)">+1y</button>'
-      +   '<button class="sa-chip" onclick="saSetDate(\''+id+'\')">📅 Date</button>'
-      +   (paid ? '<button class="sa-chip" onclick="saSetPlan(\''+id+'\',\'TRIAL\')">↩️ Trial</button>'
-            : '<button class="sa-chip pri" onclick="saSetPlan(\''+id+'\',\'PAID\')">✅ Make Paid</button>')
+      +   '<button class="sa-chip" onclick="saExtend(\''+key+'\',7)">+7d</button>'
+      +   '<button class="sa-chip" onclick="saExtend(\''+key+'\',30)">+30d</button>'
+      +   '<button class="sa-chip" onclick="saExtend(\''+key+'\',90)">+90d</button>'
+      +   '<button class="sa-chip" onclick="saExtend(\''+key+'\',365)">+1y</button>'
+      +   '<button class="sa-chip" onclick="saSetDate(\''+key+'\')">📅 Date</button>'
+      +   '<button class="sa-chip pri" onclick="saSetPlan(\''+key+'\')">🔁 Plan</button>'
       + '</div></div>';
   }).join('');
 }
-async function _saUpdate(clientId, payload, okMsg){
+async function _saUpdate(key, payload, okMsg){
+  const c = _saClients.find(x=>_saKey(x)===String(key));
+  if(!c){ toast('Client not found — tap ↻ and retry'); return; }
   const msg = document.getElementById('saMsg');
-  if(msg) msg.textContent = 'Saving…';
+  if(msg) msg.textContent = 'Saving ' + (c.bizName||c.clientId) + '…';
   try{
-    const out = await saCall('SA_UPDATE_CLIENT', Object.assign({clientId:clientId}, payload));
-    const c = _saClients.find(x=>String(x.clientId)===String(clientId));
-    if(c){ c.plan = out.plan || c.plan; c.trialEnd = out.trialEnd || c.trialEnd; }
+    const out = await saCall('SA_UPDATE_CLIENT', Object.assign({clientId:c.clientId, rowKey:c.rowKey}, payload));
+    c.plan = out.plan || c.plan; c.trialEnd = out.trialEnd || c.trialEnd;
     if(msg) msg.textContent = '';
     saRenderClients();
-    toast('✅ ' + okMsg + (out.trialEnd ? ' — ends ' + _saFmtDate(out.trialEnd) : ''));
+    toast('✅ ' + (c.bizName||c.clientId) + ': ' + okMsg + (out.trialEnd ? ' — ends ' + _saFmtDate(out.trialEnd) : ''));
   }catch(err){
     if(msg) msg.textContent = '⚠️ ' + (err.message||err);
     toast('❌ Not saved: ' + (err.message||err));
   }
 }
-function saExtend(clientId, days){
+function saExtend(key, days){
   // Server adds days to max(now, current end), so extending an EXPIRED client
   // counts from today, not from the old past date.
-  _saUpdate(clientId, {extendDays:days}, 'Extended +' + days + ' days');
+  _saUpdate(key, {extendDays:days}, 'extended +' + days + ' days');
 }
-function saSetDate(clientId){
+function saSetDate(key){
   const v = prompt('New end date (DD-MM-YYYY):');
   if(!v) return;
   const m = v.trim().match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4})$/);
   if(!m){ toast('Use DD-MM-YYYY'); return; }
   const d = new Date(Number(m[3]), Number(m[2])-1, Number(m[1]), 23, 59, 59);
   if(isNaN(d.getTime()) || d.getMonth() !== Number(m[2])-1){ toast('Invalid date'); return; }
-  _saUpdate(clientId, {trialEnd:d.getTime()}, 'End date set');
+  _saUpdate(key, {trialEnd:d.getTime()}, 'end date set');
 }
-function saSetPlan(clientId, plan){
-  if(plan==='TRIAL' && !confirm('Move this client back to Trial?')) return;
-  _saUpdate(clientId, {plan:plan}, plan==='PAID' ? 'Plan set to Paid' : 'Plan set to Trial');
+function saSetPlan(key){
+  const c = _saClients.find(x=>_saKey(x)===String(key));
+  if(!c) return;
+  const known = Array.from(new Set(['TRIAL','GROWTH','ENTERPRISE'].concat(_saClients.map(x=>String(x.plan||'').toUpperCase()).filter(Boolean))));
+  const v = prompt('Plan for ' + (c.bizName||c.clientId) + '\nNow: ' + (c.plan||'TRIAL') + '\nChoose: ' + known.join(' / '), c.plan||'TRIAL');
+  if(!v) return;
+  const plan = v.trim().toUpperCase();
+  if(plan === String(c.plan||'').toUpperCase()){ toast('Already on ' + plan); return; }
+  _saUpdate(key, {plan:plan}, 'plan set to ' + plan);
 }
 function renderSuperAdminPanel(){ saLoadClients(); }
 // ── SUPER ADMIN ACCESS GATE ──────────────────────────────────────
