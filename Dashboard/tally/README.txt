@@ -22,3 +22,16 @@ NEW: MIS REPORTS AND COMPANY PICKER (Dec 2026)
 - Buttons after generating: Excel (totals, growth %, balances are live formulas), HTML report, Print / Save as PDF,
   Email summary, WhatsApp summary, Share file. Email and WhatsApp carry the summary text; attach the downloaded file.
 - Replace the old tally-sync-pro.html (and the copy on your website, if you host one) with this one.
+
+NEW (Dec 2026): QUICK POST, LEDGERS, PHONE
+Quick post (sidebar, or Home tile): fill a simple sheet, upload it, the app makes the Dr / Cr entries and posts them.
+  Purchase bills : Date | Supplier | Bill No | Bill | Items Head          -> Dr item head, Cr supplier (Purchase voucher)
+  Petty cash     : Date | Paid To | Account Head | Description | Amount   -> Payment: Dr head, Cr Petty Cash
+                   Type = Received (or Paid To = Main Cash)                -> Contra: Dr Petty Cash, Cr Main Cash (needs an Amount)
+  Dr / Cr lines  : Voucher No | Date | Ledger | Amount | Dr/Cr | Type | Narration (your Tally-format sheets)
+  Use "Download template for this type" for a ready sheet. Your own layouts are recognised too.
+  Ledger names not found in Tally: choose a ledger, create it, or skip. Choices are remembered. Posted entries are never posted twice.
+  Messages are in plain words. "Show technical details" at the bottom keeps Tally's exact reply.
+Ledgers: view by Tally group, statement for any ledger, Excel for a ledger, a group, or everything.
+Use on phone: Sidebar > Use on phone > Turn on. Phone and computer on the same Wi-Fi. Open the address shown, enter the PIN once.
+  The phone can view reports, ledgers and statements only. It cannot post. Windows may ask once to allow Node.js on Private networks.
