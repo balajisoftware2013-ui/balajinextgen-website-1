@@ -1,0 +1,17 @@
+/** BNX708: reviewed accounting voucher XML generator. No router or live writes. */
+var BNX708_TYPES = Object.freeze({SALE:'Sales',CREDIT_SALE:'Sales',COLLECTION:'Receipt',DUE_RECEIPT:'Receipt',DUE_DISCOUNT:'Journal',EXPENSE:'Payment',BANK_DEPOSIT:'Contra',AGGREGATOR_RECEIPT:'Receipt',AGGREGATOR_ADJUSTMENT:'Journal',COMMISSION:'Journal',PURCHASE:'Purchase',SALE_RETURN:'Credit Note',PURCHASE_RETURN:'Debit Note'});
+function bnx708Escape_(v){return String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&apos;');}
+function bnx708Money_(v){if(typeof v!=='number'||!Number.isSafeInteger(v)||v<=0)throw Error('Use positive integer paise');return (v/100).toFixed(2);}
+function bnx708BuildXml_(company,client,vouchers,ledgerNames){
+ if(!company||!/^CL\d{5}$/.test(client)||!Array.isArray(vouchers)||!vouchers.length||!Array.isArray(ledgerNames)||!ledgerNames.length)throw Error('Company, client, vouchers and verified ledger list required');
+ var e=bnx708Escape_,known=new Set(ledgerNames),ids=new Set(),sources=new Set();
+ var body=vouchers.map(function(v){var type=BNX708_TYPES[v.kind];if(!type||!/^\d{4}-\d{2}-\d{2}$/.test(v.date)||!v.id||ids.has(v.id)||!Array.isArray(v.sourceIds)||!v.sourceIds.length)throw Error('Invalid or duplicate voucher '+v.id);ids.add(v.id);
+ v.sourceIds.forEach(function(s){var k=v.kind+'|'+s;if(!s||sources.has(k))throw Error('Duplicate source '+k);sources.add(k);});
+ var dt=new Date(v.date+'T00:00:00Z');if(isNaN(dt)||dt.toISOString().slice(0,10)!==v.date)throw Error('Invalid date');
+ var dr=0,cr=0;if(!Array.isArray(v.lines)||v.lines.length<2)throw Error('Missing lines');
+ var lines=v.lines.map(function(l){if(!known.has(l.ledger))throw Error('Ledger not verified: '+l.ledger);var a=bnx708Money_(l.paise);if(l.side==='D')dr+=l.paise;else if(l.side==='C')cr+=l.paise;else throw Error('Invalid side');var debit=l.side==='D';return '<ALLLEDGERENTRIES.LIST><LEDGERNAME>'+e(l.ledger)+'</LEDGERNAME><ISDEEMEDPOSITIVE>'+(debit?'Yes':'No')+'</ISDEEMEDPOSITIVE><AMOUNT>'+(debit?'-':'')+a+'</AMOUNT></ALLLEDGERENTRIES.LIST>';}).join('');
+ if(dr!==cr||!Number.isSafeInteger(dr))throw Error('Unbalanced voucher '+v.id);
+ return '<TALLYMESSAGE xmlns:UDF="TallyUDF"><VOUCHER VCHTYPE="'+e(type)+'" ACTION="Create"><DATE>'+v.date.replace(/-/g,'')+'</DATE><VOUCHERTYPENAME>'+e(type)+'</VOUCHERTYPENAME><VOUCHERNUMBER>'+e(client+'-'+v.id)+'</VOUCHERNUMBER><PERSISTEDVIEW>Accounting Voucher View</PERSISTEDVIEW><NARRATION>'+e('BNX '+client+' '+v.id+' '+(v.narration||''))+'</NARRATION>'+lines+'</VOUCHER></TALLYMESSAGE>';}).join('');
+ return '<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER><BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>Vouchers</REPORTNAME><STATICVARIABLES><SVCURRENTCOMPANY>'+e(company)+'</SVCURRENTCOMPANY></STATICVARIABLES></REQUESTDESC><REQUESTDATA>'+body+'</REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>';
+}
+function RUN_BNX708_SELF_TEST(){var v={id:'TEST-1',kind:'SALE',date:'2026-12-05',sourceIds:['TEST'],lines:[{ledger:'Clearing',side:'D',paise:10500},{ledger:'Food Sales',side:'C',paise:10000},{ledger:'GST',side:'C',paise:500}]};var xml=bnx708BuildXml_('TEST COMPANY','CL00010',[v],['Clearing','Food Sales','GST']);if(xml.indexOf('VCHTYPE="Sales"')<0)throw Error('Type test failed');var blocked=false;try{bnx708BuildXml_('TEST COMPANY','CL00010',[v,v],['Clearing','Food Sales','GST']);}catch(e){blocked=true;}if(!blocked)throw Error('Duplicate test failed');console.log('PASS: XML generation and in-batch duplicate guard. No posting.');}
