@@ -6,16 +6,53 @@
 //   * Every request that reads Tally needs the 6-digit PIN (saved in mobile.json next to this file).
 //   * Phone access is VIEW-ONLY: only Tally "Export" requests are relayed. Posting / importing is refused.
 //   * Only devices on your own network (private addresses) are accepted, never the internet.
-const http = require('http'), net = require('net'), fs = require('fs'), path = require('path'), os = require('os'), crypto = require('crypto');
+const http = require('http'), net = require('net'), cp = require('child_process'), fs = require('fs'), path = require('path'), os = require('os'), crypto = require('crypto');
 const PORT = +(process.env.CONNECTOR_PORT || 7070), MPORT = +(process.env.MOBILE_PORT || 7071);
 const PORTS = process.env.TALLY_PORT ? [+process.env.TALLY_PORT] : [9000, 9001, 9002, 9010, 9999, 9100];
 const HOSTS = ['127.0.0.1:' + PORT, 'localhost:' + PORT];
 const ORIGINS = HOSTS.map(h => 'http://' + h).concat((process.env.ALLOW_ORIGIN || '').split(',').filter(Boolean));
-let good = null;
-const probe = (port, ms = 800) => new Promise(res => { const s = net.connect({ host: '127.0.0.1', port }); let d = false;
+let good = null;            // {host, port} of the Tally we are using
+let lastScan = { running: null, listening: [], tried: [], note: '' };
+const probe = (port, ms = 800, host = '127.0.0.1') => new Promise(res => { const s = net.connect({ host, port }); let d = false;
   const f = ok => { if (!d) { d = true; s.destroy(); res(ok); } }; s.setTimeout(ms, () => f(false)); s.on('connect', () => f(true)); s.on('error', () => f(false)); });
-async function findTally() { const order = good ? [good].concat(PORTS.filter(p => p !== good)) : PORTS;
-  for (const p of order) if (await probe(p)) { good = p; return p; } good = null; return null; }
+
+/* Ask the port what it is. Tally answers a plain GET with "... Server is Running".
+   'tally' = sure it is Tally, 'maybe' = open but silent (still usable as a last resort), 'other' = some other program. */
+const identify = (host, port, ms = 1200) => new Promise(res => {
+  let done = false; const fin = v => { if (!done) { done = true; res(v); } };
+  const r = http.request({ host, port, method: 'GET', path: '/', timeout: ms, headers: { Connection: 'close' } }, resp => {
+    const b = []; resp.on('data', c => { b.push(c); if (Buffer.concat(b).length > 4096) resp.destroy(); });
+    const end = () => { const t = Buffer.concat(b).toString('utf8'); fin(/tally/i.test(t) ? 'tally' : (/<html|<!doctype|not found|bad request|forbidden/i.test(t) ? 'other' : 'maybe')); };
+    resp.on('end', end); resp.on('close', end); resp.on('error', end); });
+  r.on('timeout', () => { r.destroy(); fin('maybe'); }); r.on('error', () => fin('maybe')); r.end();
+});
+
+/* ---- ask Windows which ports the Tally program itself is listening on ---- */
+const run = (cmd, args, ms = 6000) => new Promise(res => { try { cp.execFile(cmd, args, { timeout: ms, windowsHide: true, maxBuffer: 4e6 }, (e, out) => res(e && !out ? '' : String(out || ''))); } catch (e) { res(''); } });
+function parseTasklist(txt) { const pids = new Set(); String(txt).split(/\r?\n/).forEach(l => { const m = l.match(/^"([^"]+)","(\d+)"/); if (m && /^tally/i.test(m[1])) pids.add(m[2]); }); return pids; }
+function parseNetstat(txt, pids) { const ports = new Set(); String(txt).split(/\r?\n/).forEach(l => { const m = l.match(/^\s*TCP\s+(\S+):(\d+)\s+\S+\s+LISTENING\s+(\d+)\s*$/i); if (m && pids.has(m[3])) ports.add(+m[2]); }); return [...ports]; }
+async function osTally() {
+  if (process.platform !== 'win32') return { running: null, ports: [] };
+  const pids = parseTasklist(await run('tasklist', ['/FO', 'CSV', '/NH']));
+  if (!pids.size) return { running: false, ports: [] };
+  return { running: true, ports: parseNetstat(await run('netstat', ['-ano', '-p', 'tcp']), pids) };
+}
+const lanList = () => Object.values(os.networkInterfaces()).flat().filter(i => i && i.family === 'IPv4' && !i.internal).map(i => i.address);
+
+async function findTally(full) {
+  // fast path: the Tally we already found, re-checked with a quick connect
+  if (good && !full && await probe(good.port, 600, good.host)) return good.port;
+  const o = await osTally(), ports = [...new Set(o.ports.concat(PORTS))];
+  const hosts = ['127.0.0.1', '::1'].concat(lanList());
+  const cand = []; ports.forEach(p => hosts.forEach(h => cand.push({ host: h, port: p })));
+  const open = (await Promise.all(cand.map(c => probe(c.port, 900, c.host).then(ok => ok ? c : null)))).filter(Boolean);
+  const kinds = await Promise.all(open.map(c => identify(c.host, c.port).then(k => Object.assign({ kind: k }, c))));
+  const pick = kinds.find(k => k.kind === 'tally') || kinds.find(k => k.kind === 'maybe' && (o.ports.includes(k.port) || o.running !== true || PORTS.includes(k.port)));
+  lastScan = { running: o.running, listening: o.ports, tried: kinds.map(k => k.host + ':' + k.port + '=' + k.kind), note: '' };
+  if (pick) { good = { host: pick.host, port: pick.port }; return pick.port; }
+  good = null; return null;
+}
+const why = () => lastScan.running === false ? 'not_running' : (lastScan.running === true && !lastScan.listening.length) ? 'no_port' : (lastScan.listening.length || lastScan.tried.length) ? 'port_not_answering' : 'not_listening';
 const send = (res, code, type, body) => { res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store' }); res.end(body); };
 
 /* ---- phone access settings ---- */
@@ -41,8 +78,8 @@ function relay(req, res, mobile) {
     const body = Buffer.concat(chunks), p = await findTally();
     if (mobile) { const x = body.toString('utf8');
       if (!/<TALLYREQUEST>\s*Export\s*<\/TALLYREQUEST>/i.test(x) || /<TALLYREQUEST>\s*Import/i.test(x)) return send(res, 403, 'text/plain', 'Phone access is view-only. Posting or changing entries in Tally is only allowed from the computer.'); }
-    if (!p) return send(res, 502, 'text/plain', 'Tally is not listening on any usual port. In Tally: F1 Help > Settings > Connectivity > Client/Server configuration > act as Both (or Server), port 9000.');
-    const t = http.request({ host: '127.0.0.1', port: p, method: 'POST', path: '/', headers: { 'Content-Type': 'text/xml; charset=utf-8', 'Content-Length': body.length } }, r => {
+    if (!p) return send(res, 502, 'text/plain', 'Tally is not listening on any usual port. In Tally: F1 Help > Settings > Connectivity > Client/Server configuration > act as Both (or Server), port 9000. Then restart Tally and open the company.');
+    const t = http.request({ host: (good && good.host) || '127.0.0.1', port: p, method: 'POST', path: '/', headers: { 'Content-Type': 'text/xml; charset=utf-8', 'Content-Length': body.length } }, r => {
       const out = []; r.on('data', c => out.push(c)); r.on('end', () => send(res, 200, 'text/plain; charset=utf-8', Buffer.concat(out))); });
     t.setTimeout(120000, () => t.destroy(new Error('Tally did not answer')));
     t.on('error', e => send(res, 502, 'text/plain', 'Cannot reach Tally: ' + e.message)); t.end(body);
@@ -52,7 +89,7 @@ const servePage = res => { const f = path.join(__dirname, 'tally-sync-pro.html')
   fs.readFile(f, (e, d) => e ? send(res, 404, 'text/plain', 'tally-sync-pro.html must be in the same folder as the connector.') : send(res, 200, 'text/html; charset=utf-8', d)); };
 
 /* ---- the normal, PC-only server (unchanged behaviour) ---- */
-http.createServer(async (req, res) => {
+const mainHandler = async (req, res) => {
   if (!HOSTS.includes(String(req.headers.host || '').toLowerCase())) return send(res, 403, 'text/plain', 'Forbidden');
   const org = req.headers.origin;
   if (org && !ORIGINS.includes(org)) return send(res, 403, 'text/plain', 'This website is not allowed to use the Tally connector.');
@@ -61,7 +98,7 @@ http.createServer(async (req, res) => {
   const url = req.url.split('?')[0];
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
   if (url === '/ping') return send(res, 200, 'text/plain', 'ok');
-  if (url === '/status') { const p = await findTally(); return send(res, 200, 'application/json', JSON.stringify({ connector: true, tally: !!p, port: p })); }
+  if (url === '/status') { const p = await findTally(url.indexOf('full') >= 0 || req.url.indexOf('full') >= 0 || !good); return send(res, 200, 'application/json', JSON.stringify({ connector: true, tally: !!p, port: p, host: good && good.host, running: lastScan.running, listening: lastScan.listening, why: p ? 'ok' : why(), tried: lastScan.tried, node: process.version })); }
   if (url === '/raw' && req.method === 'POST') return relay(req, res, false);
   /* phone access controls: only from this PC itself */
   if (url.startsWith('/mobile/')) {
@@ -74,8 +111,13 @@ http.createServer(async (req, res) => {
   }
   if (req.method === 'GET' && (url === '/' || url === '/tally-sync-pro.html')) return servePage(res);
   send(res, 404, 'text/plain', 'not found');
-}).listen(PORT, '127.0.0.1', () => console.log('Smart TallySync is running: http://127.0.0.1:' + PORT + '/  (keep this window open)'))
-  .on('error', e => console.log(e.code === 'EADDRINUSE' ? 'Already running on port ' + PORT + '. Nothing to do.' : e.message));
+};
+if (require.main === module && !process.argv.includes('--diagnose')) {
+  http.createServer(mainHandler).listen(PORT, '127.0.0.1', () => console.log('Smart TallySync is running: http://127.0.0.1:' + PORT + '/  (keep this window open)'))
+    .on('error', e => console.log(e.code === 'EADDRINUSE' ? 'Already running on port ' + PORT + '. Nothing to do.' : e.message));
+  /* some PCs open "localhost" over IPv6 first: listen there too (ignored if IPv6 is off) */
+  try { http.createServer(mainHandler).listen(PORT, '::1').on('error', () => {}); } catch (e) {}
+}
 
 /* ---- the phone server (network, PIN, view-only) ---- */
 let mobServer = null;
@@ -103,4 +145,22 @@ function mobStart(cb) {
   s.listen(MPORT, '0.0.0.0', () => { mobServer = s; console.log('Phone access is ON (view-only, PIN ' + mob.pin + '): ' + (lanIPs().map(i => 'http://' + i + ':' + MPORT).join('  ') || 'no network found')); cb && cb(null); });
 }
 function mobStop() { if (!mobServer) return; try { mobServer.close(); if (mobServer.closeAllConnections) mobServer.closeAllConnections(); } catch (e) {} mobServer = null; console.log('Phone access is OFF'); }
-if (mob.on) mobStart();
+if (mob.on && require.main === module && !process.argv.includes('--diagnose')) mobStart();
+
+/* ---- "Diagnose_Tally.bat": prints what is wrong in plain words ---- */
+if (require.main === module && process.argv.includes('--diagnose')) {
+  (async () => {
+    console.log('Smart TallySync check  (Node ' + process.version + ')\n');
+    const p = await findTally(true);
+    console.log('Tally program running on this PC : ' + (lastScan.running === null ? 'cannot tell on this system' : lastScan.running ? 'YES' : 'NO - open TallyPrime and load your company'));
+    console.log('Ports Tally is listening on      : ' + (lastScan.listening.length ? lastScan.listening.join(', ') : (lastScan.running ? 'NONE - the connection port is switched off in Tally' : '-')));
+    console.log('Ports checked                    : ' + (lastScan.tried.join('  ') || 'none answered'));
+    console.log('');
+    if (p) console.log('RESULT: Tally found at ' + good.host + ':' + good.port + '. Smart TallySync can connect.');
+    else if (lastScan.running === false) console.log('RESULT: Tally is not running. Open TallyPrime, open your company, then run this check again.');
+    else if (lastScan.running === true && !lastScan.listening.length) console.log('RESULT: Tally is open but not accepting connections.\n  In Tally: F1 Help > Settings > Connectivity > Client/Server configuration\n  TallyPrime acts as: Both    Port: 9000    then CLOSE and reopen Tally and the company.');
+    else console.log('RESULT: Nothing that looks like Tally answered. Check Tally Client/Server settings (Both, port 9000), restart Tally, and keep the company open on the Gateway of Tally screen.');
+    process.exit(0);
+  })();
+}
+module.exports = { parseTasklist, parseNetstat, identify, probe };

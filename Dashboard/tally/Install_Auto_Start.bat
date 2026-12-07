@@ -5,13 +5,11 @@ cd /d "%~dp0"
 echo.
 echo  Setting up Smart TallySync (one time only)...
 echo.
-set "NODE="
-where node >nul 2>nul && set "NODE=node"
-if not defined NODE if exist "%ProgramFiles%\nodejs\node.exe" set "NODE=%ProgramFiles%\nodejs\node.exe"
+call "%~dp0node_path.cmd"
 if not defined NODE (
   echo  Installing Node.js (needed once). Please wait, and click Yes if Windows asks...
   winget install -e --id OpenJS.NodeJS.LTS --silent --accept-package-agreements --accept-source-agreements
-  if exist "%ProgramFiles%\nodejs\node.exe" set "NODE=%ProgramFiles%\nodejs\node.exe"
+  call "%~dp0node_path.cmd"
 )
 if not defined NODE (
   echo.
@@ -31,6 +29,8 @@ echo.
 echo  ONE THING TO CHECK IN TALLY (once):
 echo    F1 Help ^> Settings ^> Connectivity ^> Client/Server configuration
 echo    TallyPrime acts as: Both    Port: 9000      then restart Tally.
+echo.
+echo  If the page ever says Tally was not found, double-click Diagnose_Tally.bat.
 echo.
 call "%~dp0Open_TallySync.bat"
 pause

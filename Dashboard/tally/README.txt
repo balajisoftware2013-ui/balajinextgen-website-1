@@ -35,3 +35,28 @@ Quick post (sidebar, or Home tile): fill a simple sheet, upload it, the app make
 Ledgers: view by Tally group, statement for any ledger, Excel for a ledger, a group, or everything.
 Use on phone: Sidebar > Use on phone > Turn on. Phone and computer on the same Wi-Fi. Open the address shown, enter the PIN once.
   The phone can view reports, ledgers and statements only. It cannot post. Windows may ask once to allow Node.js on Private networks.
+
+PURCHASE: DIFFERENCE AND GST (restaurant input credit)
+  Optional columns: Difference (round off), CGST, SGST, IGST. Bill is the total payable; GST is inside Bill.
+  Input GST treatment (shown after upload):
+    Claim input credit        : Dr item head, Dr Input CGST/SGST/IGST, Cr supplier.
+    Restaurant, add to cost   : no input credit. GST is added to the item head (Dr head = taxable + GST).
+    Restaurant, reverse       : books Input GST, then one Journal per month: Dr Input GST Reversed, Cr Input CGST/SGST/IGST.
+  Confirm the treatment with your CA before using it for filing.
+
+FIXES (Dec 2026)
+TICK ALL / REPOST
+  Easy mode (Step 3 and 4) and Quick post now have a "Tick all" box in the table header and above the table.
+  Type buttons (Purchase, Payment, Bank charges, Journal ...) tick or untick that whole type.
+  "Post ticked" and "Repost ticked" are always visible (Repost was hidden in More actions before).
+  "Show already-posted rows" and a red "N rows are hidden" notice with "Show hidden rows" - nothing stays hidden by surprise.
+  Quick post: every row has a tick box. Repost sends ticked entries again even if they are already in Tally
+  (delete the old vouchers in Tally Day Book first, or you get duplicates).
+TALLY NOT CONNECTING ON ANOTHER COMPUTER
+  The connector now checks that a port really is Tally (some PCs have another program on port 9000 - it was wrongly used before).
+  On Windows it asks which port the Tally program itself is listening on, and also tries IPv6 and the PC network address.
+  The first screen now says the real reason (connector not running / Tally not open / Tally port switched off / no company open)
+  and connects by itself as soon as Tally is ready - no need to press Try again.
+  Open_TallySync.bat waits until the connector is really up before opening the page.
+  New: Diagnose_Tally.bat - double-click it on the other computer and it prints exactly what is wrong.
+  connector.log (same folder) keeps the connector messages when it starts hidden.

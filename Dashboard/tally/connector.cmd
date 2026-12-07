@@ -1,3 +1,8 @@
 @echo off
 cd /d "%~dp0"
-if exist "%ProgramFiles%\nodejs\node.exe" ("%ProgramFiles%\nodejs\node.exe" tally-connector.js) else (node tally-connector.js)
+call "%~dp0node_path.cmd"
+if not defined NODE (
+  echo Node.js was not found on this PC. Double-click Setup_Tally_Sync.bat once to install it.
+  exit /b 1
+)
+"%NODE%" tally-connector.js
