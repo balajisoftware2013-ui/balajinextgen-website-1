@@ -525,13 +525,32 @@ async function send(xml,u0,ms){const u=(u0||$('turl').value).trim(),ct=new Abort
 const INFL=new Set(),unsure=()=>{try{return new Set(JSON.parse(localStorage.getItem(NS('tsync_unsure'))||'[]'))}catch(e){return new Set()}},
 saveUns=u=>{try{localStorage.setItem(NS('tsync_unsure'),JSON.stringify([...u]))}catch(e){}},
 markPosted=k=>{const q=posted();q.add(k);localStorage.setItem(NS('tsync_posted'),JSON.stringify([...q]))};
+async function dupCheck(list){const ds=list.map(e=>ymd(e.d)).sort(),co=($('co_t')&&$('co_t').value.trim())?`<SVCURRENTCOMPANY>${X($('co_t').value.trim())}</SVCURRENTCOMPANY>`:'';
+ const xml=await send(`<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>TSP Vouchers</ID></HEADER><BODY><DESC><STATICVARIABLES><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT><SVFROMDATE>${ds[0]}</SVFROMDATE><SVTODATE>${ds[ds.length-1]}</SVTODATE>${co}</STATICVARIABLES><TDL><TDLMESSAGE><COLLECTION NAME="TSP Vouchers" ISMODIFY="No"><TYPE>Voucher</TYPE><FETCH>${TSPX.FT}</FETCH></COLLECTION></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>`,null,180000);
+ if(!/<ENVELOPE/.test(xml)||/<LINEERROR>/.test(xml))throw new Error('Tally did not return the voucher list');
+ const n2=x=>String(x||'').replace(/\s+/g,' ').trim().toUpperCase(),K=(d,a)=>ymd(d)+'|'+Math.round(a*100),ix=new Map();
+ TSPX.parse(xml).forEach(v=>{if(v.cancel||!v.d)return;const k=K(v.d,v.lines.reduce((t,l)=>t+l.dr,0));if(!ix.has(k))ix.set(k,[]);ix.get(k).push(v)});
+ const bankOf=e=>e.key[0]==='B'?(e.isD?e.cr:e.dr):null,has=(v,n)=>!n||v.lines.some(l=>n2(l.n)===n2(n));
+ const take=(e,exact)=>{const a=ix.get(K(e.d,e.amt))||[],i=a.findIndex(v=>has(v,bankOf(e))&&(!exact||n2(v.nar)===n2(e.narr)));if(i<0)return false;a.splice(i,1);return true};
+ /* vouchers that belong to rows already marked posted are used up first, so two real same-day payments are not mixed up */
+ const done=posted(),inList=new Set(list);ENT.forEach(e=>{if(done.has(e.key)&&!inList.has(e))take(e,true)});
+ const sure=[],rest=[];list.forEach(e=>(take(e,true)?sure:rest).push(e));
+ return{sure,maybe:rest.filter(e=>e.key[0]==='B'&&take(e,false))}}
 /* 2026-11-23 double-entry guard: classify entries BEFORE posting */
 function classify(list){const p=posted(),u=unsure(),seen=new Set(),res={post:[],done:[],unsure:[],busy:[]};
  (list||ENT).forEach(e=>{if(seen.has(e.key))return;seen.add(e.key);if(p.has(e.key))res.done.push(e);else if(INFL.has(e.key))res.busy.push(e);else if(u.has(e.key))res.unsure.push(e);else res.post.push(e)});return res}
 async function postNew(only){const log=m=>{$('log').textContent=m;try{window.pvLive&&window.pvLive(m)}catch(x){}};if(POSTING)return;POSTING=true;
- try{if(!ENT.length)return;const p=posted(),u0=unsure(),SEEN=new Set(),nw=(only||ENT).filter(e=>!e.amb&&!p.has(e.key)&&!INFL.has(e.key)&&!u0.has(e.key)&&!SEEN.has(e.key)&&!!SEEN.add(e.key));
+ try{if(!ENT.length)return;const p=posted(),u0=unsure(),SEEN=new Set();let nw=(only||ENT).filter(e=>!e.amb&&!p.has(e.key)&&!INFL.has(e.key)&&!u0.has(e.key)&&!SEEN.has(e.key)&&!!SEEN.add(e.key));
   if(!nw.length){log('Nothing new to post. '+new Date().toLocaleTimeString());return}
   CANCEL=false;
+  /* duplicate check: look in Tally before sending anything */
+  let dupNote='';{log('Checking Tally for duplicates…');let r=null;try{r=await dupCheck(nw)}catch(x){if(!confirm('Could not check Tally for duplicates ('+x.message+').\n\nOK = post anyway\nCancel = stop, post nothing')){log('Stopped. Duplicate check failed, nothing was posted.');return}}
+   if(r){const f=e=>'  '+fmt(e.d)+'  '+fm(e.amt)+'  '+e.narr.slice(0,38);let skip=r.maybe;
+    if(r.maybe.length&&confirm(r.maybe.length+' POSSIBLE duplicate(s): Tally already has the same date, amount and bank, but a different narration.\n\n'+r.maybe.slice(0,10).map(f).join('\n')+'\n\nOK = post them anyway\nCancel = skip them (safe)'))skip=[];
+    if(r.sure.length){const q=posted(),u=unsure();r.sure.forEach(e=>{q.add(e.key);p.add(e.key);u.delete(e.key);audit('POSTED',e,'already in Tally, not sent again')});localStorage.setItem(NS('tsync_posted'),JSON.stringify([...q]));saveUns(u)}
+    const out=new Set(r.sure.concat(skip));nw=nw.filter(e=>!out.has(e));
+    if(r.sure.length)dupNote+='\n'+r.sure.length+' already in Tally: not sent again.';if(skip.length)dupNote+='\n'+skip.length+' possible duplicate(s) skipped: check them in Tally Day Book.';
+    if(!nw.length){render();log('Nothing posted.'+dupNote);return}}}
   if(XML.m){const t=await send(wrapX('All Masters',XML.m));if(!/<RESPONSE|<IMPORTRESULT|<ENVELOPE/.test(t))throw new Error('Tally did not return a valid reply. Nothing was posted.')}
   let ok=0,unk=0,net=0;const fail=[];
   /* 2026-11-24: one voucher at a time (used only to find a bad row when a whole batch is rejected) */
@@ -552,7 +571,7 @@ async function postNew(only){const log=m=>{$('log').textContent=m;try{window.pvL
     else{const u=unsure();grp.forEach(e=>{u.add(e.key);INFL.delete(e.key);audit('UNCERTAIN',e,bad||'batch: Tally created '+c+' of '+grp.length)});saveUns(u);unk+=grp.length;fail.push(bad?'Batch not confirmed ('+bad+'). Check Tally Day Book before retrying.':'Tally created '+c+' of '+grp.length+' in one batch'+(lerr(t)?': '+lerr(t):'')+'. Check Day Book, then use Repost for the missing ones.');continue}}
    for(let i=0;i<grp.length;i++){if(CANCEL)break;if(await one(grp[i],'Finding the problem row '+(i+1)+' of '+grp.length+'…'))break outer}}
   nw.forEach(e=>INFL.delete(e.key));render();let mk='';try{mk=await markSync(nw)}catch(x){mk='Sheet not marked yellow: '+x.message}
-  const _k=[...new Set(ENT.map(e=>e.key))],_pd=posted(),_np=_k.filter(k=>!_pd.has(k)).length;log('Done '+new Date().toLocaleTimeString()+': '+ok+' created of '+nw.length+'. Check: '+(_k.length-_np)+' of '+_k.length+' entries posted, '+_np+' not posted.'+(CANCEL?' Stopped by you.':'')+(fail.length?'\nTally rejected '+fail.length+':\n'+fail.slice(0,8).join('\n'):'')+(unk?'\n'+unk+' uncertain (no valid Tally reply). They are NOT marked posted. Check Tally for them before retrying.':'')+(mk?'\n'+mk:''))}
+  const _k=[...new Set(ENT.map(e=>e.key))],_pd=posted(),_np=_k.filter(k=>!_pd.has(k)).length;log('Done '+new Date().toLocaleTimeString()+': '+ok+' created of '+nw.length+'. Check: '+(_k.length-_np)+' of '+_k.length+' entries posted, '+_np+' not posted.'+(CANCEL?' Stopped by you.':'')+(fail.length?'\nTally rejected '+fail.length+':\n'+fail.slice(0,8).join('\n'):'')+(unk?'\n'+unk+' uncertain (no valid Tally reply). They are NOT marked posted. Check Tally for them before retrying.':'')+(mk?'\n'+mk:'')+dupNote)}
  catch(e){log('Could not reach Tally at '+$('turl').value+'. Open Tally, enable the HTTP/ODBC port (F1 > Settings > Connectivity), and keep the company open. If Tally IS open, the browser is blocking its reply: start Start_Tally_Connector.bat, then press Verify Tally connection. Check the Day Book before retrying.\n'+e.message)}
  finally{POSTING=false}}
 $('post').onclick=()=>{const pp=posted(),nw=ENT.filter(e=>!pp.has(e.key));if(!nw.length)return postNew();const ds=nw.map(e=>+e.d),su=nw.filter(e=>e.ledger==='Suspense A/c').length;
@@ -745,8 +764,8 @@ if($('z_gs'))$('z_gs').addEventListener('click',gdSave);
   ENT.forEach(e=>{const k=PVK.get(e.key);if(!k||PVK.get('#'+e.key))return;PVK.set('#'+e.key,1);if(PVF==='todo'){if(!TODO.includes(k))return}else if(PVF!=='all'&&k!==PVF)return;if(PVV&&e.vt!==PVV)return;if(PVM&&(PVM==='cc'?!e.ccn:mcat(e)!==PVM))return;if(q&&!((e.narr||'')+' '+e.ledger+' '+(e.dr||'')+' '+(e.cr||'')).toLowerCase().includes(q))return;M.push(e)});
   PVN=M.length;const last=Math.max(0,Math.ceil(PVN/PSZ)-1);if(PVP>last)PVP=last;
   M.slice(PVP*PSZ,(PVP+1)*PSZ).forEach(e=>{const k=PVK.get(e.key),i=IX.get(e),r=PVR.push(e)-1,[ic,lb,cl]=ST[k],isP=k==='done'||k==='remap'||k==='unsure',sg=e.sug&&e.ledger==='Suspense A/c'&&!isP?' <a href="#" data-u="'+i+'">Use '+X(e.sug.n)+'?</a>':'',why=(k==='failed'||k==='unsure')?(FAILWHY[e.key]||''):'';
-   const led=e.mk&&k==='confirm'&&e.amb?'<select data-m="'+i+'" title="Tally has several ledgers with a similar name. Pick the right one."><option value="">— pick the right ledger ('+e.amb.length+' similar) —</option>'+e.amb.map(n=>{const m=ML.find(x=>x.n===n)||{};return '<option value="'+X(n)+'">'+X(n)+(m.g?'  ['+X(m.g)+']':'')+(m.gstin?'  '+X(m.gstin):'')+'</option>'}).join('')+'</select>':e.mk?'<input type="text" list="dl" data-m="'+i+'" value="'+X(e.ledger)+'" title="Wrong ledger? Type or pick the right one, then press Enter">':X(e.ledger);
-   h+='<tr class="pv-'+k+'"><td><input type="checkbox" data-c="'+r+'"></td><td class="pv-s '+cl+'"><span class="pv-bd k-'+k+'" title="'+X(lb)+'"><i>'+ic+'</i>'+lb+'</span>'+(why?'<div class="pv-why">'+X(String(why).slice(0,170))+'</div>':'')+(e.gstw?'<div class="pv-why">⚠ '+X(e.gstw)+'</div>':'')+'</td><td>'+fmt(e.d)+'</td><td>'+(e.mk&&e.key[0]==='B'?'<select data-v="'+i+'" title="Change voucher type, e.g. Receipt to Journal">'+['Payment','Receipt','Journal','Contra'].map(v=>'<option'+(v===e.vt?' selected':'')+'>'+v+'</option>').join('')+'</select>':X(e.vt))+'</td><td style="text-align:right">'+fm(e.amt)+'</td><td class="pv-n" title="'+X(e.narr||'')+'">'+X((e.narr||'').slice(0,90))+'</td><td>'+led+'<div class="h pv-how" title="'+X(e.how||'')+'">'+mi(e)+' '+X((e.how||'').slice(0,30))+sg+'</div></td>'+(anyCC?'<td>'+(e.ccn?'<span class="pv-bd k-done"><i>\u{1F464}</i>'+X(e.ccn)+'</span>':'')+'</td>':'')+'<td>'+(k==='busy'?'':k==='confirm'?'<span class="h">pick ledger</span>':'<button class="s pv-b" type="button" data-a="'+(isP?'rp':'po')+'" data-r="'+r+'">'+(isP?'Repost':'Post')+'</button>')+'</td>'+(PVD?'<td>'+X(e.dr||'')+'</td><td>'+X(e.cr||'')+'</td>':'')+'</tr>'});
+   const led=e.mk&&k==='confirm'&&e.amb?'<select data-m="'+i+'" title="Tally has several ledgers with a similar name. Pick the right one."><option value="">— pick the right ledger ('+e.amb.length+' similar) —</option>'+e.amb.map(n=>{const m=ML.find(x=>x.n===n)||{};return '<option value="'+X(n)+'">'+X(n)+(m.g?'  ['+X(m.g)+']':'')+(m.gstin?'  '+X(m.gstin):'')+'</option>'}).join('')+'<option value="__sus">\u27A1 Not in this list: '+(mapMode?'use':'post to')+' Suspense A/c</option><option value="__other">\u270E Type another ledger\u2026</option></select>':e.mk?'<input type="text" list="dl" data-m="'+i+'" value="'+X(e.ledger)+'" title="Wrong ledger? Type or pick the right one, then press Enter">':X(e.ledger);
+   h+='<tr class="pv-'+k+'"><td><input type="checkbox" data-c="'+r+'"></td><td class="pv-s '+cl+'"><span class="pv-bd k-'+k+'" title="'+X(lb)+'"><i>'+ic+'</i>'+lb+'</span>'+(why?'<div class="pv-why">'+X(String(why).slice(0,170))+'</div>':'')+(e.gstw?'<div class="pv-why">⚠ '+X(e.gstw)+'</div>':'')+'</td><td>'+fmt(e.d)+'</td><td>'+(e.mk&&e.key[0]==='B'?'<select data-v="'+i+'" title="Change voucher type, e.g. Receipt to Journal">'+['Payment','Receipt','Journal','Contra'].map(v=>'<option'+(v===e.vt?' selected':'')+'>'+v+'</option>').join('')+'</select>':X(e.vt))+'</td><td style="text-align:right">'+fm(e.amt)+'</td><td class="pv-n" title="'+X(e.narr||'')+'">'+X((e.narr||'').slice(0,90))+'</td><td>'+led+'<div class="h pv-how" title="'+X(e.how||'')+'">'+mi(e)+' '+X((e.how||'').slice(0,30))+sg+'</div>'+((k==='confirm'||k==='held')&&e.mk?'<button type="button" class="s pv-b" data-sus="'+i+'">'+(mapMode?'Use Suspense':'Post to Suspense')+'</button>':'')+'</td>'+(anyCC?'<td>'+(e.ccn?'<span class="pv-bd k-done"><i>\u{1F464}</i>'+X(e.ccn)+'</span>':'')+'</td>':'')+'<td>'+(k==='busy'?'':k==='confirm'?'<span class="h">pick ledger</span>':'<button class="s pv-b" type="button" data-a="'+(isP?'rp':'po')+'" data-r="'+r+'">'+(isP?'Repost':'Post')+'</button>')+'</td>'+(PVD?'<td>'+X(e.dr||'')+'</td><td>'+X(e.cr||'')+'</td>':'')+'</tr>'});
   const tot=ENT.length?seen.size:0,chip=(f,t,n)=>(n||f==='all')?'<button class="pv-chip'+(PVF===f?' on':'')+'" type="button" data-f="'+f+'">'+t+' ('+n+')</button>':'';
   const nPost=S.post.length+S.failed.length,nHeld=S.held.length,nNeed=S.confirm.length+S.held.length+S.failed.length+S.unsure.length+S.remap.length,useSus=PVSUS&&nHeld>0,nGo=nPost+(useSus?nHeld:0),amtGo=fm(S.post.concat(S.failed,useSus?S.held:[]).reduce((t,e)=>t+e.amt,0));
   const G=[];
@@ -781,6 +800,8 @@ if($('z_gs'))$('z_gs').addEventListener('click',gdSave);
   const su=sel.filter(e=>e.ledger==='Suspense A/c').length;
   if(!quiet&&!confirm('POST '+sel.length+' entries to Tally?\nAmount: '+fm(sel.reduce((a,e)=>a+e.amt,0))+(su?'\nOn Suspense A/c: '+su+' (no ledger chosen yet)':'')+(sel.some(e=>RMP.has(e.key))?warnTxt(sel):'')))return;
   await postNew(sel);sel.forEach(e=>{if(posted().has(e.key))RMP.delete(e.key)});after()};
+ const toSus=i=>{const e=ENT[i];if(!e||!e.mk)return null;const L='Suspense A/c';e.amb=null;e.ledger=L;e.how='sent to Suspense (not in list)';delete FAILWHY[e.key];if(e.vt==='Contra')e.vt=e.isD?'Payment':'Receipt';Object.assign(e,e.mk(L));if(!ML.some(m=>m.n===L)){MM[L]=L}try{mkM()}catch(x){}return e};
+ const susNow=async i=>{const e=toSus(i);renderPV();if(e&&!PV.classList.contains('pv-map'))await doPost([e])};
  const doRepost=async(sel,quiet)=>{if(POSTING)return;sel=sel.filter(e=>{const k=PVK.get(e.key);return k==='done'||k==='remap'||k==='unsure'});
   if(!sel.length)return alert('Tick posted / uncertain entries to repost first.');
   if(!quiet&&!confirm('REPOST '+sel.length+' entries that are already marked posted?'+warnTxt(sel)+'\nTotal amount: '+fm(sel.reduce((a,e)=>a+e.amt,0))+'\n\nOK = repost now'))return;
@@ -798,6 +819,7 @@ if($('z_gs'))$('z_gs').addEventListener('click',gdSave);
   if(t.dataset&&t.dataset.f){PVF=t.dataset.f;renderPV();return}
   if(t.dataset&&t.dataset.pg){PVP+=+t.dataset.pg;renderPV();const w=PV.querySelector('.tw');if(w){w.scrollTop=0;w.scrollIntoView({block:'nearest'})}return}
   if(t.dataset&&t.dataset.a){const e=PVR[+t.dataset.r];if(!e)return;t.disabled=true;try{await(t.dataset.a==='rp'?doRepost:doPost)([e],true)}finally{t.disabled=false}return}
+  if(t.dataset&&t.dataset.sus!==undefined){t.disabled=true;await susNow(+t.dataset.sus);return}
   if(t.id==='pv_next'){$('wz_nx').click();return}
   if(t.id==='pv_x'){PVMSG='';renderPV();return}
   if(t.id==='pv_xml'){$('z_d').click();return}
@@ -857,7 +879,7 @@ if($('z_gs'))$('z_gs').addEventListener('click',gdSave);
   if(t.id==='pv_po'){t.disabled=true;try{await doPost(ticked())}finally{t.disabled=false}return}
   if(t.id==='pv_rp'){t.disabled=true;try{await doRepost(ticked())}finally{t.disabled=false}}});
  PV.addEventListener('change',ev=>{const t=ev.target;
-  if(t.dataset&&t.dataset.m!==undefined){const i=+t.dataset.m,e=ENT[i],v=t.value.trim();if(!e||!v||v===e.ledger)return;const old=e.ledger;chg(i,v);
+  if(t.dataset&&t.dataset.m!==undefined){const i=+t.dataset.m,e=ENT[i],v=t.value.trim();if(!e||!v)return;if(v==='__sus'){susNow(i);return}if(v==='__other'){const x=document.createElement('input');x.type='text';x.setAttribute('list','dl');x.dataset.m=i;x.placeholder='Type ledger name, press Enter';t.replaceWith(x);x.focus();return}if(v===e.ledger)return;const old=e.ledger;chg(i,v);
    if(e.ledger!==old&&posted().has(e.key)){if(!RMP.has(e.key))RMP.set(e.key,old);else if(RMP.get(e.key)===e.ledger)RMP.delete(e.key)}renderPV();return}
   if(t.dataset&&t.dataset.v!==undefined){const i=+t.dataset.v,e=ENT[i];if(!e||!e.mk||t.value===e.vt)return;const old=e.vt;e.vt=t.value;delete FAILWHY[e.key];Object.assign(e,e.mk(e.ledger));if(posted().has(e.key)&&!RMP.has(e.key))RMP.set(e.key,old+' voucher');renderPV();return}
   if(t.id==='pv_q'){PVQ=t.value.trim().toLowerCase();renderPV()}else if(t.id==='pv_v'){PVV=t.value;renderPV()}else if(t.id==='pv_m'){PVM=t.value;renderPV()}else if(t.id==='pv_d'){PVD=t.checked;renderPV()}else if(t.id==='pv_sus'){PVSUS=t.checked;renderPV()}});
