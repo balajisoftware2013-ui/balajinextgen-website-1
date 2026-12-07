@@ -1271,6 +1271,17 @@ onchange="handleScan(this)">
           </select>
         </div>
       </div>
+      <div class="frow fc2" style="margin-bottom:8px">
+        <div class="fg"><label style="font-size:10px">When ITC Reverse: how it goes to Tally</label>
+          <select id="itc-tally" onchange="saveItcSetting()" style="border:1.5px solid #fde68a;border-radius:6px;padding:6px 9px;font-size:12.5px;width:100%;background:#fff">
+            <option value="cost">GST added into the cost — one voucher</option>
+            <option value="journal">Post Input GST, then reverse it with a Journal — two vouchers</option>
+          </select>
+        </div>
+        <div class="fg"><label style="font-size:10px">Reversal ledger (expense in Tally)</label>
+          <input id="itc-revled" onchange="saveItcSetting()" placeholder="Input GST Reversed (ITC not allowed)" style="border:1.5px solid #fde68a;border-radius:6px;padding:6px 9px;font-size:12.5px;width:100%;background:#fff">
+        </div>
+      </div>
       <div id="itc-status" style="font-size:11px;font-weight:700;color:#92400e"></div>
     </div>
 
@@ -4642,6 +4653,7 @@ function buildTallyAutoMastersXML(item){
   if(d.cgst>0)blocks.push(buildTallyGstLedgerXML('Input CGST','Central Tax'));
   if(d.sgst>0)blocks.push(buildTallyGstLedgerXML('Input SGST','State Tax'));
   if(d.igst>0)blocks.push(buildTallyGstLedgerXML('Input IGST','Integrated Tax'));
+  if(d.itcSplit)blocks.push(buildTallyLedgerXML(d.revLedger,'Indirect Expenses'));
   return blocks.join('');
 }
 
@@ -4683,10 +4695,25 @@ function downloadTallyXml(id,mode){
   const arr=mode==='accounting'?DB.acctInvs:DB.purchases;
   const doc=arr.find(x=>x.id===id);if(!doc){toast('Record not found','err','⚠️');return;}
   const {isJournal,voucherXmlData}=_buildTallyVoucherXmlData(doc);
-  const xml=buildTallyVoucherXML({invoiceId:doc.id,voucherType:isJournal?'journal':'purchase',voucherXmlData});
+  const _it={invoiceId:doc.id,voucherType:isJournal?'journal':'purchase',voucherXmlData};
+  let xml=buildTallyVoucherXML(_it);
+  const _rm=buildTallyReversalMsg(_it); if(_rm)xml=xml.replace('</REQUESTDATA>',_rm+'</REQUESTDATA>');
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([xml],{type:'text/xml'}));
   a.download='tally-'+String(doc.no||doc.id).replace(/[^\w.-]+/g,'_')+'.xml';a.click();
   toast('XML downloaded — in Tally: Import Data ▸ Vouchers to see the exact exception if any','ok','⬇️');
+}
+// ITC reversal Journal for one invoice (only when Settings > ITC Reverse > "post Input GST, then reverse it").
+// Dr <reversal expense ledger> (total GST), Cr Input CGST / SGST / IGST. Voucher no = <invoice no>-ITCR, so a re-post is blocked as a duplicate.
+function buildTallyReversalMsg(item){
+  const d=item.voucherXmlData; if(!d||!d.itcSplit)return '';
+  const c=+d.cgst||0,s=+d.sgst||0,i=+d.igst||0,tot=Math.round((c+s+i)*100)/100; if(!(tot>0))return '';
+  const row=(name,dr,amt)=>`<ALLLEDGERENTRIES.LIST><LEDGERNAME>${xmlEscape(name)}</LEDGERNAME><ISDEEMEDPOSITIVE>${dr?'Yes':'No'}</ISDEEMEDPOSITIVE><AMOUNT>${dr?'-':''}${_tallyAmt(amt)}</AMOUNT></ALLLEDGERENTRIES.LIST>`;
+  const nar=`ITC reversed — Inv ${d.invoiceNo}${d.billNo?' (supplier bill '+d.billNo+')':''} | ${d.vendorName} | GST not claimable (restaurant)`;
+  return `<TALLYMESSAGE xmlns:UDF="TallyUDF"><VOUCHER VCHTYPE="Journal" ACTION="Create"><DATE>${tallyDate(d.date,d.createdAt)}</DATE><NARRATION>${xmlEscape(nar)}</NARRATION><VOUCHERTYPENAME>Journal</VOUCHERTYPENAME><VOUCHERNUMBER>${xmlEscape(String(d.invoiceNo)+'-ITCR')}</VOUCHERNUMBER><REFERENCE>${xmlEscape(d.billNo||d.invoiceNo)}</REFERENCE>${row(d.revLedger,true,tot)}${c>0?row('Input CGST',false,c):''}${s>0?row('Input SGST',false,s):''}${i>0?row('Input IGST',false,i):''}</VOUCHER></TALLYMESSAGE>`;
+}
+function buildTallyReversalXML(item){
+  const m=buildTallyReversalMsg(item); if(!m)return '';
+  return `<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER><BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>Vouchers</REPORTNAME>${_tallyCompanyXml()}</REQUESTDESC><REQUESTDATA>${m}</REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>`;
 }
 function buildTallyVoucherXML(item){
   const d=item.voucherXmlData;
@@ -4800,20 +4827,31 @@ function _buildTallyVoucherXmlData(doc){
   const creditLedgerParent = paymentMode==='Credit' ? 'Sundry Creditors'
     : paymentMode==='Cash' ? 'Cash-in-Hand'
     : 'Bank Accounts';
+  // ITC Reverse can reach Tally in two ways (Settings > GST Input Tax Credit):
+  //   cost    : GST folded into the item / expense value, one voucher (original behaviour).
+  //   journal : the purchase is posted with Input CGST/SGST/IGST lines, and a second Journal
+  //             (<invoice no>-ITCR) reverses them: Dr reversal expense ledger, Cr Input GST.
+  // If the invoice's own numbers do not add up (taxable + GST != total, so the split would be a guess)
+  // it quietly falls back to "cost" so nothing wrong is ever posted.
+  const _gC=+doc.cgst||0,_gS=+doc.sgst||0,_gI=+doc.igst||0,_gT=Math.round((_gC+_gS+_gI)*100)/100;
+  let splitGst=itcReverse&&_gT>0&&(DB.settings?.itcTally||'cost')==='journal';
+  const _exItem=it=>{const base=it.pcTaxable!=null?it.pcTaxable:(it.lineNet!=null?it.lineNet+(itcReverse?(it.taxAmt||0):0):it.amt);return splitGst?(it.lineNet!=null?it.lineNet:base-(it.taxAmt||0)):base;};
+  if(splitGst){const exSum=isJournal?(+doc.productCodeTaxable||0)-_gT:(doc.items||[]).reduce((a,it)=>a+(+_exItem(it)||0),0);if(Math.abs(exSum+_gT-(+doc.grand||0))>1)splitGst=false;}
+  const _revLedger=(DB.settings&&DB.settings.itcRevLedger)||'Input GST Reversed (ITC not allowed)';
   const voucherXmlData=isJournal?{
     date:doc.date,createdAt:doc.createdAt,invoiceNo:doc.no,vendorName:doc.vendorName,
     expenseLedger:resolvedLedgerName,
-    itcReverse,paymentMode,creditLedgerName,creditLedgerParent,
-    taxable:doc.productCodeTaxable, // GST-inclusive when itcReverse, exclusive otherwise
-    cgst:itcReverse?0:doc.cgst,sgst:itcReverse?0:doc.sgst,igst:itcReverse?0:doc.igst,
+    itcReverse,paymentMode,creditLedgerName,creditLedgerParent,itcSplit:splitGst,revLedger:_revLedger,
+    taxable:splitGst?doc.productCodeTaxable-_gT:doc.productCodeTaxable, // GST-inclusive when itcReverse (unless split), exclusive otherwise
+    cgst:(itcReverse&&!splitGst)?0:doc.cgst,sgst:(itcReverse&&!splitGst)?0:doc.sgst,igst:(itcReverse&&!splitGst)?0:doc.igst,
     grand:doc.grand,
-    narration:`${resolvedLedgerName} — Inv ${doc.no} | ${paymentMode}${itcReverse?' | ITC Reverse — GST in cost':''}`
+    narration:`${resolvedLedgerName} — Inv ${doc.no} | ${paymentMode}${itcReverse?(splitGst?' | ITC Reverse — Input GST booked, reversed by Journal':' | ITC Reverse — GST in cost'):''}`
   }:{
     date:doc.date,createdAt:doc.createdAt,invoiceNo:doc.no,vendorName:doc.vendorName,
     purchaseLedger:resolvedLedgerName,
-    itcReverse,paymentMode,creditLedgerName,creditLedgerParent,
-    taxable:doc.productCodeTaxable,
-    cgst:itcReverse?0:doc.cgst,sgst:itcReverse?0:doc.sgst,igst:itcReverse?0:doc.igst,
+    itcReverse,paymentMode,creditLedgerName,creditLedgerParent,itcSplit:splitGst,revLedger:_revLedger,
+    taxable:splitGst?doc.productCodeTaxable-_gT:doc.productCodeTaxable,
+    cgst:(itcReverse&&!splitGst)?0:doc.cgst,sgst:(itcReverse&&!splitGst)?0:doc.sgst,igst:(itcReverse&&!splitGst)?0:doc.igst,
     grand:doc.grand,
     // pcTaxable is each item's own share of productCodeTaxable — the ONE
     // value that represents that item's Tally AMOUNT now. Falls back to
@@ -4821,7 +4859,7 @@ function _buildTallyVoucherXmlData(doc){
     // stored on line items.
     items:(doc.items||[]).map(it=>({
       name:String(it.name||'').trim()||'Unnamed Item',rate:it.rate,unit:it.unit,qty:it.qty,
-      pcTaxable: it.pcTaxable!=null ? it.pcTaxable : (it.lineNet!=null ? it.lineNet+(itcReverse?(it.taxAmt||0):0) : it.amt)
+      pcTaxable:_exItem(it)
     }))
   };
   return {isJournal,voucherXmlData};
@@ -5970,6 +6008,8 @@ function saveItcSetting(){
   DB.settings=DB.settings||{};
   DB.settings.itcIndustry=v('itc-industry')||'restaurant';
   DB.settings.itcMode=v('itc-mode')||'reverse';
+  DB.settings.itcTally=v('itc-tally')||'cost';
+  DB.settings.itcRevLedger=(v('itc-revled')||'').trim()||'Input GST Reversed (ITC not allowed)';
   save();
   updateItcStatus();
   toast('GST Treatment set to '+(DB.settings.itcMode==='reverse'?'ITC Reverse':'ITC Claim'),'ok','🧾');
@@ -5978,7 +6018,7 @@ function updateItcStatus(){
   const s=el('itc-status');if(!s)return;
   const mode=DB.settings?.itcMode||'reverse';
   s.textContent=mode==='reverse'
-    ? '● Active: ITC Reverse — GST on every new GRN is added into product cost & Stock Value; not tracked as a separate credit.'
+    ? '● Active: ITC Reverse — GST on every new GRN is added into product cost & Stock Value; not tracked as a separate credit.'+((DB.settings?.itcTally||'cost')==='journal'?' In Tally: Input GST is posted with the purchase, then reversed by a Journal.':'')
     : '● Active: ITC Claim — GST on every new GRN is tracked separately as Input CGST/SGST/IGST; product cost & Stock Value exclude it.';
 }
 // The single point every stock-cost calculation should go through — returns
@@ -6091,6 +6131,8 @@ function openSettings(){
   // ── ITC Claim/Reverse ──
   const itcInd=el('itc-industry');if(itcInd)itcInd.value=DB.settings?.itcIndustry||'restaurant';
   const itcMode=el('itc-mode');if(itcMode)itcMode.value=DB.settings?.itcMode||'reverse';
+  const itcT=el('itc-tally');if(itcT)itcT.value=DB.settings?.itcTally||'cost';
+  const itcR=el('itc-revled');if(itcR)itcR.value=DB.settings?.itcRevLedger||'';
   updateItcStatus();
   populateCompanyProfileFields();
   const k=localStorage.getItem('BALAJI_ANTHROPIC_KEY')||'';
@@ -10563,11 +10605,29 @@ function bnxToggleGptBox(force){var b=document.getElementById('gptPasteBox'),t=d
     opts = opts || {};
     if (!TL && !opts.noLoad) { try { await W.bnxTallyLoadMasters(true); } catch (e) {} }
     var b = _buildTallyVoucherXmlData(doc), item = { invoiceId: doc.id, voucherType: b.isJournal ? 'journal' : 'purchase', voucherXmlData: b.voucherXmlData };
-    var mx = mastersEnvelope(item), vx = W.bnxTallyVoucherOnlyXml(item), res;
+    var mx = mastersEnvelope(item), vx = W.bnxTallyVoucherOnlyXml(item), rv = buildTallyReversalXML(item), res;
+    /* purchase already in Tally but its ITC reversal Journal failed last time: post only the reversal */
+    if (rv && (doc.itcRevPending || /ITC reversal Journal was not/.test(String(doc.tallyError || '')))) {
+      try {
+        if (mx) { var mr0 = await sendImport(mx); if (mr0 != null) { var mp0 = parseResp(mr0); if (mp0.created && TL) { try { await W.bnxTallyLoadMasters(true); } catch (e) {} } } }
+        var r2 = parseResp(await sendImport(rv));
+        if (r2.ok) { doc.itcRevPending = false; try { saveLocalOnly(); } catch (e) {} await markStatus(doc, r2.unconfirmed ? 'SENT' : 'POSTED', r2.unconfirmed ? 'Reversal sent — Tally answer could not be read on this PC; check Day Book' : '', b.voucherXmlData); return { ok: true, unconfirmed: !!r2.unconfirmed }; }
+        await markStatus(doc, 'FAILED', 'ITC reversal Journal not posted: ' + r2.message, b.voucherXmlData); return { ok: false, message: 'ITC reversal Journal not posted: ' + r2.message };
+      } catch (e) { await markStatus(doc, 'FAILED', 'ITC reversal Journal not posted: ' + e.message, b.voucherXmlData); return { ok: false, message: e.message }; }
+    }
     try {
       if (mx) { var mr = await sendImport(mx); if (mr != null) { var mp = parseResp(mr); if (mp.created && TL) { try { await W.bnxTallyLoadMasters(true); } catch (e) {} } } }
       res = parseResp(await sendImport(vx));
     } catch (e) { await markStatus(doc, 'FAILED', e.message, b.voucherXmlData); return { ok: false, message: e.message }; }
+    /* ITC reversal Journal goes right after the purchase it belongs to */
+    var revNote = '';
+    if (rv && res.ok) {
+      try {
+        var rr = parseResp(await sendImport(rv));
+        if (!rr.ok) { doc.itcRevPending = true; try { saveLocalOnly(); } catch (e) {} var rmsg = 'Purchase posted, but the ITC reversal Journal was not: ' + rr.message + ' — press Post again to post only the reversal'; await markStatus(doc, 'FAILED', rmsg, b.voucherXmlData); return { ok: false, message: rmsg }; }
+        revNote = ' + ITC reversal';
+      } catch (e) { doc.itcRevPending = true; try { saveLocalOnly(); } catch (x) {} var rmsg2 = 'Purchase posted, but the ITC reversal Journal was not: ' + e.message + ' — press Post again to post only the reversal'; await markStatus(doc, 'FAILED', rmsg2, b.voucherXmlData); return { ok: false, message: rmsg2 }; }
+    }
     if (res.ok && res.unconfirmed) { await markStatus(doc, 'SENT', 'Sent — Tally answer could not be read on this PC; check Day Book', b.voucherXmlData); return { ok: true, unconfirmed: true }; }
     if (res.ok) { await markStatus(doc, 'POSTED', '', b.voucherXmlData); return { ok: true }; }
     await markStatus(doc, 'FAILED', res.message, b.voucherXmlData); return { ok: false, message: res.message };
@@ -10662,6 +10722,7 @@ function bnxToggleGptBox(force){var b=document.getElementById('gptPasteBox'),t=d
     ['cgst', 'sgst', 'igst'].forEach(function (k) { if (d[k] > 0) rows += '<tr><td>Dr</td><td>Input ' + k.toUpperCase() + '</td><td></td><td class="r">' + fmt(d[k]) + '</td><td></td></tr>'; });
     if (bal.diff) rows += '<tr><td>' + (bal.diff > 0 ? 'Dr' : 'Cr') + '</td><td>Round Off</td><td></td><td class="r">' + fmt(Math.abs(bal.diff)) + '</td><td>' + (Math.abs(bal.diff) > 1 ? '<span class="bnx-how warn">check freight / other charges</span>' : '') + '</td></tr>';
     rows += '<tr class="cr"><td>Cr</td><td><b>' + X(d.creditLedgerName || d.vendorName) + '</b></td><td></td><td class="r"><b>' + fmt(bal.grand) + '</b></td><td></td></tr>';
+    if (d.itcSplit) rows += '<tr><td colspan="5" class="mut" style="padding-top:8px"><b>Then ITC reversal Journal (' + X(d.invoiceNo) + '-ITCR):</b> Dr ' + X(d.revLedger) + ' ' + fmt((+d.cgst || 0) + (+d.sgst || 0) + (+d.igst || 0)) + ' · Cr Input GST (CGST ' + fmt(d.cgst || 0) + ', SGST ' + fmt(d.sgst || 0) + ', IGST ' + fmt(d.igst || 0) + ')</td></tr>';
     var st = String(doc.tallyStatus || 'PENDING').toUpperCase();
     var old = document.getElementById('bnxTpOv'); if (old) old.remove();
     var o = document.createElement('div'); o.id = 'bnxTpOv'; o.onclick = function (e) { if (e.target === o) o.remove(); };
