@@ -401,6 +401,7 @@ function _normalise(raw) {
   const sessionToken = (
     flat.sessionToken ||
     flat.SESSION_TOKEN ||
+    flat.token ||
     raw.sessionToken  ||
     ''
   ).toString().trim();
@@ -450,16 +451,15 @@ const ERP = {
     localStorage.setItem(ERP_KEYS.CLIENT,  n.CLIENT_ID);
     /* 2026-10-15 ("not be close till logout"): staff logins never expire on this device — only the
        Logout button ends them. SUPER_ADMIN keeps its 2-hour security limit. */
-    const isSuperAdmin = (n.ROLE || "").toUpperCase() === "SUPER_ADMIN";
-    if (isSuperAdmin) localStorage.setItem(ERP_KEYS.EXPIRY, Date.now() + 2 * 60 * 60 * 1000);
-    else localStorage.removeItem(ERP_KEYS.EXPIRY);
+    const serverExpiry = typeof n.expiresAt === 'number' ? n.expiresAt : Date.parse(n.expiresAt || '');
+    localStorage.setItem(ERP_KEYS.EXPIRY, String(Math.min(Date.now()+86400000, Number.isFinite(serverExpiry) ? serverExpiry : Date.now()+86400000)));
   },
 
   getUser(){
     try{
       const expiry = parseInt(localStorage.getItem(ERP_KEYS.EXPIRY) || '0');
       /* only SUPER_ADMIN logins time out; every other role stays signed in until Logout */
-      if(expiry && Date.now() > expiry && _erpNormRole(localStorage.getItem(ERP_KEYS.ROLE)) === 'SUPER_ADMIN'){
+      if(expiry && Date.now() > expiry){
         this._clearStorage();
         return null;
       }
@@ -723,177 +723,4 @@ async function erpAuthApi(payload)     { return erpApiRequest(payload, 'V2_AUTH'
    Shows: 60-second countdown warning before logout
    Works on: every page that loads erp-config.js
 ═══════════════════════════════════════════════════════════════ */
-(function _erpInactivityWatcher() {
-
-  var IDLE_MS      = 15 * 60 * 1000;   /* 15 min inactivity → logout      */
-  var WARN_MS      = 60 * 1000;         /* show warning 60 sec before logout */
-  var CHECK_MS     = 10 * 1000;         /* check every 10 seconds           */
-  var STORAGE_KEY  = 'erp_last_active'; /* shared across tabs               */
-  /* Snapshot taken the moment erp-config.js loads (in <head>), BEFORE the page's own
-     scripts stamp erp_last_active — the browser-close check needs the value from before
-     this page existed. */
-  var _BOOT_SEEN = (function(){ function n(k){ try { return parseInt(localStorage.getItem(k) || '0', 10) || 0; } catch (e) { return 0; } }
-    return Math.max(n('erp_last_active'), n('erp_page_alive')); })();
-  var _BOOT_TAB_ALIVE = (function(){ try { return sessionStorage.getItem('erp_tab_alive') === '1'; } catch (e) { return true; } })();
-
-  var _warnShown   = false;
-  var _warnEl      = null;
-  var _countdownIv = null;
-
-  /* skip on login page — no session to guard */
-  function _isLoginPage() {
-    var p = window.location.pathname.toLowerCase();
-    return p.endsWith('login.html') || p.endsWith('login_v1.html') || p.endsWith('login_v2.html');
-  }
-
-  /* stamp activity time */
-  function _touch() {
-    try { localStorage.setItem(STORAGE_KEY, Date.now().toString()); } catch(e) {}
-    if (_warnShown) _hideWarning();
-  }
-
-  /* read last activity across tabs */
-  function _lastActive() {
-    try { return parseInt(localStorage.getItem(STORAGE_KEY) || '0', 10); } catch(e) { return Date.now(); }
-  }
-
-  /* perform logout */
-  function _doLogout() {
-    _hideWarning();
-    try {
-      if (typeof ERP !== 'undefined' && ERP._clearStorage) ERP._clearStorage();
-    } catch(e) {}
-    try {
-      ['ERP_USER','ERP_SESSION','ERP_ROLE','ERP_CLIENT','ERP_EXPIRY',
-       'erp_session_v1','erp_session_v2'].forEach(function(k){ localStorage.removeItem(k); });
-    } catch(e) {}
-    try { localStorage.removeItem(STORAGE_KEY); } catch(e) {}
-    /* navigate to login (works from any folder depth) */
-    var parts = window.location.pathname.split('/').filter(Boolean);
-    var depth = 0;
-    ['Dashboard','demo','restaurant','balaji_erp_package','layouts','Components'].forEach(function(root){
-      for (var i = parts.length - 1; i >= 0; i--) {
-        if (parts[i] === root) { depth = Math.max(depth, parts.length - i); }
-      }
-    });
-    var loginUrl = (depth <= 1) ? 'login.html' : '../'.repeat(depth - 1) + 'login.html';
-    window.location.replace(loginUrl);
-  }
-
-  /* show warning overlay with countdown */
-  function _showWarning(secsLeft) {
-    if (_warnShown) return;
-    _warnShown = true;
-
-    _warnEl = document.createElement('div');
-    _warnEl.id = '_erp_idle_warn';
-    _warnEl.style.cssText = [
-      'position:fixed','top:0','left:0','right:0','bottom:0',
-      'background:rgba(0,0,0,.55)','z-index:2147483647',
-      'display:flex','align-items:center','justify-content:center',
-      'font-family:system-ui,sans-serif'
-    ].join(';');
-
-    _warnEl.innerHTML = [
-      '<div style="background:#fff;border-radius:18px;padding:32px 36px;',
-        'max-width:380px;width:90%;text-align:center;',
-        'box-shadow:0 20px 60px rgba(0,0,0,.3);">',
-        '<div style="font-size:42px;margin-bottom:8px">⏰</div>',
-        '<h2 style="font-size:18px;font-weight:700;color:#0f172a;margin:0 0 8px">',
-          'Session Expiring</h2>',
-        '<p style="font-size:13px;color:#64748b;margin:0 0 16px">',
-          'No activity detected. You will be logged out in</p>',
-        '<div id="_erp_countdown" style="font-size:48px;font-weight:800;',
-          'color:#ef4444;line-height:1;margin-bottom:16px">', secsLeft, '</div>',
-        '<p style="font-size:11px;color:#94a3b8;margin:0 0 20px">seconds</p>',
-        '<div style="display:flex;gap:10px;justify-content:center">',
-          '<button onclick="window._erpStayLoggedIn()" style="',
-            'padding:10px 24px;border-radius:10px;border:none;',
-            'background:#3b82f6;color:#fff;font-size:14px;font-weight:700;',
-            'cursor:pointer;font-family:inherit">✅ Stay Logged In</button>',
-          '<button onclick="window._erpIdleLogout()" style="',
-            'padding:10px 20px;border-radius:10px;border:1.5px solid #e2e8f0;',
-            'background:#fff;color:#64748b;font-size:14px;font-weight:600;',
-            'cursor:pointer;font-family:inherit">Logout Now</button>',
-        '</div>',
-      '</div>'
-    ].join('');
-
-    document.body.appendChild(_warnEl);
-
-    /* countdown ticker */
-    var secs = secsLeft;
-    _countdownIv = setInterval(function() {
-      secs--;
-      var el = document.getElementById('_erp_countdown');
-      if (el) el.textContent = Math.max(0, secs);
-      if (secs <= 0) { clearInterval(_countdownIv); _doLogout(); }
-    }, 1000);
-  }
-
-  function _hideWarning() {
-    _warnShown = false;
-    if (_countdownIv) { clearInterval(_countdownIv); _countdownIv = null; }
-    if (_warnEl && _warnEl.parentNode) { _warnEl.parentNode.removeChild(_warnEl); }
-    _warnEl = null;
-  }
-
-  /* expose to onclick handlers in the warning box */
-  window._erpStayLoggedIn = function() { _touch(); };
-  window._erpIdleLogout   = function() { _doLogout(); };
-
-  /* poll check */
-  /* 2026-10-15: idle auto-logout and browser-close logout apply ONLY to SUPER_ADMIN.
-     POS / cashier / captain / manager … stay logged in until they press Logout. */
-  function _idleRole() { try { return _erpNormRole(localStorage.getItem('ERP_ROLE')) === 'SUPER_ADMIN'; } catch (e) { return false; } }
-
-  function _check() {
-    if (_isLoginPage()) return;
-    if (!_idleRole()) { if (_warnShown) _hideWarning(); return; }
-    if (typeof ERP !== 'undefined' && !ERP.getUser()) return; /* not logged in */
-
-    var idle = Date.now() - _lastActive();
-
-    if (idle >= IDLE_MS) {
-      _doLogout();
-      return;
-    }
-
-    var timeLeft = IDLE_MS - idle;  /* ms until logout */
-    if (timeLeft <= WARN_MS && !_warnShown) {
-      _showWarning(Math.round(timeLeft / 1000));
-    } else if (timeLeft > WARN_MS && _warnShown) {
-      _hideWarning();
-    }
-  }
-
-  /* activity events */
-  function _init() {
-    if (_isLoginPage()) return;
-
-    /* stamp now so idle timer starts from page load */
-    _touch();
-
-    ['mousemove','mousedown','keydown','click','scroll','touchstart','touchmove'].forEach(function(ev) {
-      document.addEventListener(ev, _touch, { passive: true, capture: true });
-    });
-
-    /* Navigation and browser closure never revoke a session. */
-    /* also reset on API calls (user is clearly active) */
-    var _origErp = window.erpApiRequest;
-    if (typeof _origErp === 'function') {
-      window.erpApiRequest = function() { _touch(); return _origErp.apply(this, arguments); };
-    }
-
-    /* start polling */
-    setInterval(_check, CHECK_MS);
-  }
-
-  /* run after DOM ready */
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', _init);
-  } else {
-    _init();
-  }
-
-})();
+// BNX731: no inactivity logout. Server expiry and manual logout remain authoritative.

@@ -63,6 +63,10 @@
       }
     } catch(e) {}
 
+    try {
+      const token = sessionStorage.getItem(ERP_KEYS.SESSION), raw = sessionStorage.getItem(ERP_KEYS.USER), expiry = Number(sessionStorage.getItem(ERP_KEYS.EXPIRY)||0);
+      if(token && raw && (!expiry || Date.now()<expiry)) { const u=JSON.parse(raw); return {name:u.FULL_NAME||u.fullName||'User',role:u.ROLE||sessionStorage.getItem(ERP_KEYS.ROLE)||'',client:u.CLIENT_ID||sessionStorage.getItem(ERP_KEYS.CLIENT)||'',token,sessionExpiry:expiry,_source:'sessionStorage'}; }
+    } catch(e) {}
     // Fallback: check sessionStorage 'erp_session'
     try {
       const raw = sessionStorage.getItem('erp_session');
@@ -102,7 +106,7 @@
 
     // Notify GAS (fire-and-forget)
     try {
-      const token = localStorage.getItem(ERP_KEYS.SESSION) || sessionStorage.getItem('erp_token') || '';
+      const token = localStorage.getItem(ERP_KEYS.SESSION) || sessionStorage.getItem(ERP_KEYS.SESSION) || sessionStorage.getItem('erp_token') || '';
       if (token) {
         navigator.sendBeacon((w.ERP_API_ENDPOINTS && w.ERP_API_ENDPOINTS.V2_AUTH) || GAS_URL, new Blob(
           [JSON.stringify({ action: 'LOGOUT', token, sessionToken: token, reason })],
@@ -244,7 +248,7 @@
       populateSessionData(s);
       attachCloseListener();
       // Shared configuration owns the idle timer when loaded.
-      if (typeof ERP === "undefined" && String(s.role).toUpperCase() === "SUPER_ADMIN") startTimer();
+      // BNX731: no inactivity timer.
       wireLogoutButtons();
 
       ['mousemove', 'keydown', 'click', 'scroll', 'touchstart', 'wheel'].forEach(function(ev) {
