@@ -1,2 +1,1 @@
-// Required: paste your deployed Apps Script /exec URL. No local fallback.
-window.BNX_SERVICE_API = '';
+window.BNX_SERVICE_API = "https://script.google.com/macros/s/AKfycbzCGDCenEUpzGXyARTg1wilhAoApsuQTn5_WOgKkBlm54_7s9Zgm0sIk27b7lr_UmJf/exec";
