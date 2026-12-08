@@ -10,7 +10,7 @@ const http = require('http'), net = require('net'), cp = require('child_process'
 const PORT = +(process.env.CONNECTOR_PORT || 7070), MPORT = +(process.env.MOBILE_PORT || 7071);
 const PORTS = process.env.TALLY_PORT ? [+process.env.TALLY_PORT] : [9000, 9001, 9002, 9010, 9999, 9100];
 const HOSTS = ['127.0.0.1:' + PORT, 'localhost:' + PORT];
-const ORIGINS = HOSTS.map(h => 'http://' + h).concat((process.env.ALLOW_ORIGIN || '').split(',').filter(Boolean));
+const ORIGINS = HOSTS.map(h => 'http://' + h).concat(['https://www.balajinextgen.in', 'https://balajinextgen.in'], (process.env.ALLOW_ORIGIN || '').split(',').filter(Boolean));
 let good = null;            // {host, port} of the Tally we are using
 let lastScan = { running: null, listening: [], tried: [], note: '' };
 const probe = (port, ms = 800, host = '127.0.0.1') => new Promise(res => { const s = net.connect({ host, port }); let d = false;
@@ -102,7 +102,7 @@ const mainHandler = async (req, res) => {
   if (url === '/raw' && req.method === 'POST') return relay(req, res, false);
   /* phone access controls: only from this PC itself */
   if (url.startsWith('/mobile/')) {
-    if (!isLoop(req.socket.remoteAddress)) return send(res, 403, 'text/plain', 'Forbidden');
+    if (!isLoop(req.socket.remoteAddress) || (org && !HOSTS.some(h => org === 'http://' + h))) return send(res, 403, 'text/plain', 'Forbidden');   /* phone settings: local page only */
     if (url === '/mobile/info') return send(res, 200, 'application/json', JSON.stringify({ on: !!mobServer, pin: mob.pin, port: MPORT, urls: lanIPs().map(i => 'http://' + i + ':' + MPORT) }));
     if (req.method !== 'POST') return send(res, 405, 'text/plain', 'POST only');
     if (url === '/mobile/on') { mob.on = true; saveMob(); return mobStart(err => send(res, err ? 500 : 200, 'application/json', JSON.stringify({ ok: !err, error: err ? err.message : '' }))); }
