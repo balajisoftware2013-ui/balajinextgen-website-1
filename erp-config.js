@@ -35,8 +35,8 @@ const ERP_KEYS = {
 };
 
 const ROLE_DASHBOARD = {
-  SUPER_ADMIN  : 'Dashboard/super-admin-dashboard.html',
-  DEVELOPER    : 'Dashboard/developer-dashboard.html',
+  SUPER_ADMIN  : 'Dashboard/admin/super-admin-dashboard.html',
+  DEVELOPER    : 'Dashboard/admin/super-admin-dashboard.html',
   OWNER        : 'Dashboard/owner-dashboard.html',
   ADMIN        : 'welcome.html',
   /* PASS #33 FIX ("manager view then only reservation others not
