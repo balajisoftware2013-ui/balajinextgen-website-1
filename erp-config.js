@@ -441,6 +441,9 @@ const ERP = {
     // but we run it again just in case called directly
     const n = _normalise(data);
 
+    if(n.status !== 'success' || !n.sessionToken) throw new Error('Login did not return a valid session token');
+    Object.values(ERP_KEYS).forEach(k => sessionStorage.removeItem(k));
+    localStorage.setItem('erp_last_active', String(Date.now()));
     localStorage.setItem(ERP_KEYS.USER,    JSON.stringify(n));
     localStorage.setItem(ERP_KEYS.SESSION, n.sessionToken || '');
     localStorage.setItem(ERP_KEYS.ROLE,    n.ROLE);
@@ -472,7 +475,7 @@ const ERP = {
   getClient()  { return localStorage.getItem(ERP_KEYS.CLIENT)  || ''; },
 
   _clearStorage(){
-    Object.values(ERP_KEYS).forEach(k => localStorage.removeItem(k));
+    Object.values(ERP_KEYS).forEach(k => { localStorage.removeItem(k); sessionStorage.removeItem(k); });
     /* also clear alternate session keys from other ERP versions */
     ['erp_session_v1','erp_session_v2','erp_activity_log','erp_clients_cache'].forEach(function(k){
       try{ localStorage.removeItem(k); }catch(e){}
@@ -569,7 +572,7 @@ const ERP = {
   },
 };
 
-let _ERP_API_URL = ERP_FALLBACK_API;
+let _ERP_API_URL = ERP_API_ENDPOINTS.V2_AUTH;
 
 /* ── FIX ("data doesn't sync between devices" — inventory.html): every
    page in this suite (purchase-module.html, bar_module.html, kitchen-
@@ -617,7 +620,6 @@ const _DEMO_USERS = [
   {id:'waiter',   pw:'waiter',   ROLE:'WAITER',     FULL_NAME:'Waiter',       BRANCH:'Floor 1',     CLIENT:'Balaji NextGen'},
   {id:'owner',    pw:'owner',    ROLE:'OWNER',      FULL_NAME:'Owner',        BRANCH:'HQ',          CLIENT:'Balaji NextGen'},
   {id:'developer',pw:'dev123',   ROLE:'DEVELOPER',  FULL_NAME:'Developer',    BRANCH:'Tech',        CLIENT:'Balaji NextGen'},
-  {id:'9832014403',pw:'1234',   ROLE:'SUPER_ADMIN', FULL_NAME:'Balaji Admin', BRANCH:'HQ',          CLIENT:'Balaji NextGen'},
   {id:'admin@demo.com',pw:'demo123',ROLE:'SUPER_ADMIN',FULL_NAME:'Demo Admin',BRANCH:'Main',        CLIENT:'Balaji NextGen'},
 ];
 
@@ -634,7 +636,7 @@ function _erpDemoLogin(loginId, password) {
 
 async function erpApiRequest(payload, endpoint){
   let raw;
-  const ep = endpoint || (/^(LOGIN|LOGOUT|AUTH_LOGIN|VERIFY_LOGIN|VERIFY_SESSION|OTP_LOGIN|SEND_OTP)$/.test(String(payload&&payload.action||''))?'V2_AUTH':'V2_CORE');
+  const ep = endpoint || (/^(LOGIN|LOGOUT|AUTH_LOGIN|VERIFY_LOGIN|VERIFY_SESSION|OTP_LOGIN|SEND_OTP|VERIFY_OTP|RESET_PASSWORD)$/.test(String(payload&&payload.action||''))?'V2_AUTH':'V2_CORE');
   const pageEndpoints=typeof GAS_APIS_DASH!=='undefined'?GAS_APIS_DASH:null;
   const target=(pageEndpoints&&pageEndpoints[ep])||ERP_API_ENDPOINTS[ep]||_ERP_API_URL;
 
@@ -658,7 +660,7 @@ async function erpApiRequest(payload, endpoint){
   }
   raw = JSON.parse(text);
   // Login normalization must not discard menu arrays or envelope status.
-  if(payload && /^(LOGIN|AUTH_LOGIN|VERIFY_LOGIN)$/.test(String(payload.action||'')))return _normalise(raw);
+  if(payload && /^(LOGIN|AUTH_LOGIN|VERIFY_LOGIN|VERIFY_OTP)$/.test(String(payload.action||'')))return _normalise(raw);
   return Object.assign({},_normalise(raw),raw);
 }
 
@@ -876,56 +878,7 @@ async function erpAuthApi(payload)     { return erpApiRequest(payload, 'V2_AUTH'
       document.addEventListener(ev, _touch, { passive: true, capture: true });
     });
 
-    /* ── Browser close → end the session (ROOT-CAUSE REWRITE 2026-10-05) ──
-       The old rule cleared the whole login on EVERY pagehide/beforeunload unless the
-       page that was being left had set window._erpNavigating=true first. pagehide
-       cannot tell "closing the browser" from "going to another page", so ANY move
-       without that flag logged the user out: the Menu Card link, a browser Back,
-       an F5 refresh, an <a href> in any page, typing a URL — the user always arrived
-       on the next page with no session and saw the login screen. (It also read the
-       token AFTER clearing it, so the LOGOUT beacon was never actually sent.)
-
-       New rule, based on facts that are reliable in every browser:
-         • sessionStorage survives refresh and page-to-page navigation in the same tab,
-           and is gone when the browser/tab is closed;
-         • every open ERP page stamps erp_last_active (on activity and every 60 s).
-       On page load, if this tab has no 'erp_tab_alive' marker AND no ERP page has been
-       alive for 2 minutes, the browser was closed → the session is ended (server LOGOUT
-       beacon with the real token, then storage cleared). Moving between pages,
-       refreshing, Back/Forward and new tabs while the ERP is open never log out.
-       _erpNavigating is still accepted but no longer required. */
-    var CLOSE_GRACE_MS = 2 * 60 * 1000;
-    function _num(k){ try { return parseInt(localStorage.getItem(k) || '0', 10) || 0; } catch (e) { return 0; } }
-    (function _closeCheck() {
-      var tok = '';
-      try { tok = localStorage.getItem(ERP_KEYS.SESSION) || ''; } catch (e) {}
-      if (!tok) return;                                    /* not logged in — nothing to end */
-      var alive = _BOOT_TAB_ALIVE;
-      /* a login made since the last ERP page was open is always fresh (works whatever
-         way login.html stores the session) */
-      var knownTok = '';
-      try { knownTok = localStorage.getItem('erp_alive_token') || ''; } catch (e) {}
-      if (tok !== knownTok) alive = true;
-      var lastSeen = _BOOT_SEEN;
-      if (!alive && _idleRole() && lastSeen && (Date.now() - lastSeen) > CLOSE_GRACE_MS) {
-        try {
-          navigator.sendBeacon(_ERP_API_URL, new Blob(
-            [JSON.stringify({ action: 'LOGOUT', sessionToken: tok, token: tok, reason: 'browser_closed' })],
-            { type: 'text/plain' }));
-        } catch (ex) {}
-        if (typeof ERP !== 'undefined' && ERP._clearStorage) ERP._clearStorage();
-        try { localStorage.removeItem('erp_alive_token'); } catch (e) {}
-        _safeNavigate(_erpLoginPage());
-        return;
-      }
-      try { sessionStorage.setItem('erp_tab_alive', '1'); localStorage.setItem('erp_alive_token', tok); } catch (e) {}
-    })();
-    /* "an ERP page is open" heartbeat (also for KOT/kitchen screens nobody touches);
-       used only by the browser-close check above, never by the 15-min idle logout. */
-    function _pageAlive(){ try { localStorage.setItem('erp_page_alive', Date.now().toString()); } catch (e) {} }
-    _pageAlive(); setInterval(_pageAlive, 60000);
-    window.addEventListener('pagehide', function () { _pageAlive(); window._erpNavigating = false; });
-
+    /* Navigation and browser closure never revoke a session. */
     /* also reset on API calls (user is clearly active) */
     var _origErp = window.erpApiRequest;
     if (typeof _origErp === 'function') {

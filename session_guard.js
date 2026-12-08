@@ -50,7 +50,7 @@
     try {
       const expiry = parseInt(localStorage.getItem(ERP_KEYS.EXPIRY) || '0');
       const userRaw = localStorage.getItem(ERP_KEYS.USER);
-      if (expiry && userRaw && localStorage.getItem(ERP_KEYS.SESSION) && Date.now() < expiry) {
+      if (userRaw && localStorage.getItem(ERP_KEYS.SESSION) && (!expiry || Date.now() < expiry)) {
         const user = JSON.parse(userRaw);
         return {
           name:          user.FULL_NAME || user.NAME || user.USERNAME || 'User',
@@ -91,7 +91,7 @@
       try { sessionStorage.removeItem(k); } catch(e) {}
     });
     // Clear full sessionStorage
-    try { sessionStorage.clear(); } catch(e) {}
+    /* Preserve unrelated application state. */
   }
 
   /* ══════════════════════════════════════════
@@ -105,7 +105,7 @@
       const token = localStorage.getItem(ERP_KEYS.SESSION) || sessionStorage.getItem('erp_token') || '';
       if (token) {
         navigator.sendBeacon((w.ERP_API_ENDPOINTS && w.ERP_API_ENDPOINTS.V2_AUTH) || GAS_URL, new Blob(
-          [JSON.stringify({ action: 'LOGOUT', token, reason })],
+          [JSON.stringify({ action: 'LOGOUT', token, sessionToken: token, reason })],
           { type: 'text/plain' }
         ));
       }
@@ -231,19 +231,20 @@
       // Skip on file:// for local testing
       if (window.location.protocol === 'file:') {
         console.log('[SessionGuard] Local file mode — session check skipped');
-        return { name: 'Demo User', role: 'SUPER_ADMIN', token: 'demo' };
+        return null;
       }
 
       const s = getSession();
       if (!s) {
-        doLogout('no_session');
+        clearSession(); window.location.replace(_loginPath());
         return null;
       }
 
       _lastActivity = Date.now();
       populateSessionData(s);
       attachCloseListener();
-      startTimer();
+      // Shared configuration owns the idle timer when loaded.
+      if (typeof ERP === "undefined" && String(s.role).toUpperCase() === "SUPER_ADMIN") startTimer();
       wireLogoutButtons();
 
       ['mousemove', 'keydown', 'click', 'scroll', 'touchstart', 'wheel'].forEach(function(ev) {
