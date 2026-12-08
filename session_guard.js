@@ -1,8 +1,8 @@
 /**
- * Balaji NextGen ERP — Session Guard v2
+ * Balaji NextGen ERP — Session Guard v3 — navigation-safe
  * FIXES:
  *  1. Reads BOTH localStorage (ERP_KEYS) AND sessionStorage to find valid session
- *  2. Browser close → clears localStorage so dashboard can't reopen
+ *  2. Navigation and refresh preserve valid sessions
  *  3. Duplicate doLogout removed
  *  4. clearSession() defined and called correctly
  *  5. Login redirect path fixed → login.html (root, not ../login/login.html)
@@ -36,12 +36,7 @@
   const TICK_MS    = 1000;
 
   /* ── Determine login page path ── */
-  function _loginPath() {
-    const p = window.location.pathname.toLowerCase();
-    // If inside a subfolder (e.g. /balaji_erp_package/ or /Dashboard/)
-    if (p.split('/').length > 3) return '../login.html';
-    return 'login.html';
-  }
+  function _loginPath() { return '/login.html'; }
 
   let _timer        = null;
   let _warnBox      = null;
@@ -55,7 +50,7 @@
     try {
       const expiry = parseInt(localStorage.getItem(ERP_KEYS.EXPIRY) || '0');
       const userRaw = localStorage.getItem(ERP_KEYS.USER);
-      if (expiry && userRaw && Date.now() < expiry) {
+      if (expiry && userRaw && localStorage.getItem(ERP_KEYS.SESSION) && Date.now() < expiry) {
         const user = JSON.parse(userRaw);
         return {
           name:          user.FULL_NAME || user.NAME || user.USERNAME || 'User',
@@ -88,7 +83,7 @@
   function clearSession() {
     // Clear ERP_KEYS from localStorage
     Object.values(ERP_KEYS).forEach(k => {
-      try { localStorage.removeItem(k); } catch(e) {}
+      try { localStorage.removeItem(k); sessionStorage.removeItem(k); } catch(e) {}
     });
     // Clear legacy keys
     LEGACY_KEYS.forEach(k => {
@@ -109,7 +104,7 @@
     try {
       const token = localStorage.getItem(ERP_KEYS.SESSION) || sessionStorage.getItem('erp_token') || '';
       if (token) {
-        navigator.sendBeacon(GAS_URL, new Blob(
+        navigator.sendBeacon((w.ERP_API_ENDPOINTS && w.ERP_API_ENDPOINTS.V2_AUTH) || GAS_URL, new Blob(
           [JSON.stringify({ action: 'LOGOUT', token, reason })],
           { type: 'text/plain' }
         ));
@@ -130,12 +125,7 @@
   ══════════════════════════════════════════ */
   function resetActivity() {
     _lastActivity = Date.now();
-    // Extend expiry in localStorage
-    try {
-      const newExpiry = Date.now() + TIMEOUT_MS;
-      const existing  = parseInt(localStorage.getItem(ERP_KEYS.EXPIRY) || '0');
-      if (existing) localStorage.setItem(ERP_KEYS.EXPIRY, newExpiry);
-    } catch(e) {}
+    // Never rewrite server session expiry locally.
     if (_warnBox) _warnBox.style.display = 'none';
   }
 
@@ -192,34 +182,11 @@
   }
 
   /* ══════════════════════════════════════════
-     BROWSER CLOSE → LOGOUT
-     Uses pagehide (modern) + beforeunload (fallback)
-     BOTH clear localStorage so session doesn't persist
+     NAVIGATION — PRESERVE SESSION
+     No unload logout listeners
+     Explicit logout and existing idle policy retained
   ══════════════════════════════════════════ */
-  function attachCloseListener() {
-    // pagehide: fires on tab close, window close, navigation
-    window.addEventListener('pagehide', function(e) {
-      // e.persisted = true means page went into bfcache (back/forward), NOT closed
-      // e.persisted = false means actual close/navigation
-      if (!e.persisted) {
-        clearSession();           // ← wipes localStorage so browser re-open = logged out
-        const token = localStorage.getItem(ERP_KEYS.SESSION) || '';
-        if (token) {
-          try {
-            navigator.sendBeacon(GAS_URL, new Blob(
-              [JSON.stringify({ action: 'LOGOUT', token, reason: 'browser_close' })],
-              { type: 'text/plain' }
-            ));
-          } catch(ex) {}
-        }
-      }
-    });
-
-    // beforeunload fallback (older Edge/Chrome)
-    window.addEventListener('beforeunload', function() {
-      clearSession();
-    });
-  }
+  function attachCloseListener() { /* Navigation is not logout. Server expiry remains authoritative. */ }
 
   /* ══════════════════════════════════════════
      WIRE LOGOUT BUTTONS
