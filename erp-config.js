@@ -449,8 +449,7 @@ const ERP = {
     localStorage.setItem(ERP_KEYS.SESSION, n.sessionToken || '');
     localStorage.setItem(ERP_KEYS.ROLE,    n.ROLE);
     localStorage.setItem(ERP_KEYS.CLIENT,  n.CLIENT_ID);
-    /* 2026-10-15 ("not be close till logout"): staff logins never expire on this device — only the
-       Logout button ends them. SUPER_ADMIN keeps its 2-hour security limit. */
+    /* Server expiry remains authoritative; local expiry is a fallback, not a renewal. */
     const serverExpiry = typeof n.expiresAt === 'number' ? n.expiresAt : Date.parse(n.expiresAt || '');
     localStorage.setItem(ERP_KEYS.EXPIRY, String(Math.min(Date.now()+86400000, Number.isFinite(serverExpiry) ? serverExpiry : Date.now()+86400000)));
   },
@@ -458,7 +457,7 @@ const ERP = {
   getUser(){
     try{
       const expiry = parseInt(localStorage.getItem(ERP_KEYS.EXPIRY) || '0');
-      /* only SUPER_ADMIN logins time out; every other role stays signed in until Logout */
+      /* Respect the stored expiry for every role. */
       if(expiry && Date.now() > expiry){
         this._clearStorage();
         return null;

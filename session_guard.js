@@ -36,8 +36,13 @@
   const TICK_MS    = 1000;
 
   /* ── Determine login page path ── */
-  function _loginPath() { return '/login.html'; }
+  function _loginPath() {
+    const parts = w.location.pathname.split('/').filter(Boolean);
+    const root = parts.findIndex(p => /^(Dashboard|Balaji_staff|demo|layouts|Components)$/i.test(p));
+    return root >= 0 ? '/' + parts.slice(0,root).concat('login.html').join('/') : '/login.html';
+  }
 
+  let _initialized = false;
   let _timer        = null;
   let _warnBox      = null;
   let _lastActivity = Date.now();
@@ -116,6 +121,7 @@
     } catch(e) {}
 
     clearSession();
+    _initialized = false;
 
     // Stop the idle timer
     if (_timer) { clearInterval(_timer); _timer = null; }
@@ -244,6 +250,8 @@
         return null;
       }
 
+      if (_initialized) return s;
+      _initialized = true;
       _lastActivity = Date.now();
       populateSessionData(s);
       attachCloseListener();
