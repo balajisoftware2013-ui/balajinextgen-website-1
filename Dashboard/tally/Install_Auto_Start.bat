@@ -55,8 +55,36 @@ if errorlevel 1 echo WARNING: tallysync:// link register nahi hua.
 set "DESK="
 for /f "delims=" %%d in ('powershell -NoProfile -Command "[Environment]::GetFolderPath('Desktop')" 2^>nul') do set "DESK=%%d"
 if not defined DESK set "DESK=%USERPROFILE%\Desktop"
-> "%DESK%\Smart TallySync.url" echo [InternetShortcut]
->> "%DESK%\Smart TallySync.url" echo URL=http://127.0.0.1:7070/
+rem ---- Desktop icon: start the connector (if not running), wait for it, then open the app ----
+set "OPEN=%DIR%open_tallysync.vbs"
+> "%OPEN%" echo Set s = CreateObject("WScript.Shell")
+>> "%OPEN%" echo s.Run "wscript.exe ""%VBS%""", 0, False
+>> "%OPEN%" echo On Error Resume Next
+>> "%OPEN%" echo For i = 1 To 30
+>> "%OPEN%" echo   ok = 0
+>> "%OPEN%" echo   Set h = CreateObject("MSXML2.ServerXMLHTTP.6.0")
+>> "%OPEN%" echo   h.Open "GET", "http://127.0.0.1:7070/ping", False
+>> "%OPEN%" echo   h.Send
+>> "%OPEN%" echo   ok = h.Status
+>> "%OPEN%" echo   If ok = 200 Then Exit For
+>> "%OPEN%" echo   WScript.Sleep 500
+>> "%OPEN%" echo Next
+>> "%OPEN%" echo If ok = 200 Then
+>> "%OPEN%" echo   s.Run "http://127.0.0.1:7070/"
+>> "%OPEN%" echo Else
+>> "%OPEN%" echo   MsgBox "Smart TallySync did not start. Run Diagnose_Tally.bat in the TallySync folder."
+>> "%OPEN%" echo End If
+
+set "LNK=%TEMP%\tallysync_link.vbs"
+> "%LNK%" echo Set s = CreateObject("WScript.Shell")
+>> "%LNK%" echo Set l = s.CreateShortcut("%DESK%\Smart TallySync.lnk")
+>> "%LNK%" echo l.TargetPath = "wscript.exe"
+>> "%LNK%" echo l.Arguments = """%OPEN%"""
+>> "%LNK%" echo l.Save
+cscript //nologo "%LNK%"
+if errorlevel 1 echo WARNING: Desktop icon nahi bana.
+del "%LNK%" >nul 2>nul
+if exist "%DESK%\Smart TallySync.lnk" del "%DESK%\Smart TallySync.url" >nul 2>nul
 
 echo Connector start kar raha hoon...
 start "" wscript.exe "%VBS%"
