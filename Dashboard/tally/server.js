@@ -1,9 +1,9 @@
 // Smart TallySync connector: serves the app on http://127.0.0.1:7070 and talks to Tally (port 9000 etc.)
 const http = require('http'), fs = require('fs'), path = require('path'), net = require('net');
 const { exec } = require('child_process');
-const PORT = 7070, HTML = path.join(__dirname, 'tally-sync-pro.html');
+const APP_PORTS = [7070, 17070, 27070, 37070], HTML = path.join(__dirname, 'tally-sync-pro.html');
 const PORTS = [9000, 9001, 9002, 9010, 9999, 8000, 8080];
-let good = null;
+let good = null, PORT = APP_PORTS[0];   // Windows sometimes reserves 7070, so the next free one is used
 
 const LIST = '<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>List of Companies</ID></HEADER><BODY><DESC><STATICVARIABLES><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES><TDL><TDLMESSAGE><COLLECTION NAME="List of Companies" ISMODIFY="No"><TYPE>Company</TYPE><FETCH>Name</FETCH></COLLECTION></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>';
 
@@ -44,9 +44,12 @@ async function status() {
 }
 
 // Only our own app may talk to Tally. Without this, any website you visit could post vouchers.
-const SITES = ['https://balajinextgen.in', 'https://www.balajinextgen.in', 'http://127.0.0.1:' + PORT, 'http://localhost:' + PORT];
-const HOSTS = ['127.0.0.1:' + PORT, 'localhost:' + PORT];
-function allowed(req) { const o = req.headers.origin; return HOSTS.includes(req.headers.host) && (!o || SITES.includes(o)); }
+function allowed(req) {
+  const o = req.headers.origin;
+  const hosts = ['127.0.0.1:' + PORT, 'localhost:' + PORT];
+  const sites = ['https://balajinextgen.in', 'https://www.balajinextgen.in', ...hosts.map(h => 'http://' + h)];
+  return hosts.includes(req.headers.host) && (!o || sites.includes(o));
+}
 
 function cors(req, res) {
   if (req.headers.origin) res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
@@ -55,13 +58,13 @@ function cors(req, res) {
   res.setHeader('Access-Control-Allow-Headers', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
 }
-http.createServer(async (req, res) => {
+const server = http.createServer(async (req, res) => {
   if (!allowed(req)) { res.writeHead(403, { 'Content-Type': 'text/plain' }); return res.end('This address is not allowed to use Smart TallySync'); }
   cors(req, res);
   const u = new URL(req.url, 'http://x');
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
   try {
-    if (u.pathname === '/ping') { res.writeHead(200, { 'Content-Type': 'text/plain' }); return res.end('ok'); }
+    if (u.pathname === '/ping') { res.writeHead(200, { 'Content-Type': 'text/plain' }); return res.end('ok tallysync'); }
     if (u.pathname === '/status') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify(await status())); }
     if (u.pathname === '/sheets') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end('[]'); }
     if (u.pathname === '/raw' && req.method === 'POST') {
@@ -78,8 +81,31 @@ http.createServer(async (req, res) => {
     }
     res.writeHead(404); res.end('not found');
   } catch (e) { res.writeHead(500); res.end(String(e.message)); }
-}).on('error', e => { if (e.code === 'EADDRINUSE') process.exit(3); console.error(e.message); process.exit(1); })
-  .listen(PORT, '127.0.0.1', () => {
-    console.log('Smart TallySync connector running at http://127.0.0.1:' + PORT);
-    if (process.argv.includes('--open')) exec('start "" http://127.0.0.1:' + PORT + '/');
+});
+
+function ours(port) {
+  return new Promise(res => {
+    const r = http.get({ host: '127.0.0.1', port, path: '/ping', timeout: 1000 }, x => { let d = ''; x.on('data', c => d += c); x.on('end', () => res(d === 'ok tallysync')); });
+    r.on('timeout', () => r.destroy()); r.on('error', () => res(false));
   });
+}
+function tryListen(port) {
+  return new Promise(res => {
+    const ok = () => { server.removeListener('error', bad); res(true); };
+    const bad = e => { server.removeListener('listening', ok); console.log('Port ' + port + ' is not available (' + e.code + ')'); res(false); };
+    server.once('listening', ok); server.once('error', bad);
+    server.listen(port, '127.0.0.1');
+  });
+}
+(async () => {
+  for (const p of APP_PORTS) if (await ours(p)) process.exit(3);   // already running
+  for (const p of APP_PORTS) {
+    PORT = p;
+    if (!(await tryListen(p))) continue;
+    console.log('Smart TallySync connector running at http://127.0.0.1:' + p);
+    if (process.argv.includes('--open')) exec('start "" http://127.0.0.1:' + p + '/');
+    return;
+  }
+  console.error('No free port. Ports tried: ' + APP_PORTS.join(', ') + '. Check your antivirus or firewall.');
+  process.exit(1);
+})();
