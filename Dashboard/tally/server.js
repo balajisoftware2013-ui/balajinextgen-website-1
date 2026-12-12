@@ -43,14 +43,21 @@ async function status() {
   return out;
 }
 
-function cors(res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+// Only our own app may talk to Tally. Without this, any website you visit could post vouchers.
+const SITES = ['https://balajinextgen.in', 'https://www.balajinextgen.in', 'http://127.0.0.1:' + PORT, 'http://localhost:' + PORT];
+const HOSTS = ['127.0.0.1:' + PORT, 'localhost:' + PORT];
+function allowed(req) { const o = req.headers.origin; return HOSTS.includes(req.headers.host) && (!o || SITES.includes(o)); }
+
+function cors(req, res) {
+  if (req.headers.origin) res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
+  res.setHeader('Vary', 'Origin');
   res.setHeader('Access-Control-Allow-Private-Network', 'true');
   res.setHeader('Access-Control-Allow-Headers', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
 }
 http.createServer(async (req, res) => {
-  cors(res);
+  if (!allowed(req)) { res.writeHead(403, { 'Content-Type': 'text/plain' }); return res.end('This address is not allowed to use Smart TallySync'); }
+  cors(req, res);
   const u = new URL(req.url, 'http://x');
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
   try {
