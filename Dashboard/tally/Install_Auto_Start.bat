@@ -17,6 +17,20 @@ if not exist "%DIR%server.js" (
   exit /b 1
 )
 
+rem ---- keep a permanent copy, so the client can delete the download ----
+set "APPDIR=%LOCALAPPDATA%\SmartTallySync"
+if /i "%DIR%"=="%APPDIR%\" goto incopy
+if not exist "%APPDIR%" mkdir "%APPDIR%"
+for %%f in (server.js tally-sync-pro.html Install_Auto_Start.bat Diagnose_Tally.bat Start_Tally_Connector.bat) do if exist "%DIR%%%f" copy /y "%DIR%%%f" "%APPDIR%\%%f" >nul
+if not exist "%APPDIR%\server.js" (
+  echo Files copy nahi hui: %APPDIR%
+  pause
+  exit /b 1
+)
+call "%APPDIR%\Install_Auto_Start.bat"
+exit /b
+:incopy
+
 rem ---- find node.exe ----
 set "NODE="
 for /f "delims=" %%i in ('where node 2^>nul') do if not defined NODE set "NODE=%%i"
@@ -25,13 +39,18 @@ if not defined NODE if exist "%ProgramFiles(x86)%\nodejs\node.exe" set "NODE=%Pr
 if not defined NODE if exist "%LocalAppData%\Programs\nodejs\node.exe" set "NODE=%LocalAppData%\Programs\nodejs\node.exe"
 if defined NODE goto havenode
 
-echo Node.js nahi mila. Auto install try kar raha hoon (winget)...
-winget install -e --id OpenJS.NodeJS.LTS --silent --accept-package-agreements --accept-source-agreements
-if exist "%ProgramFiles%\nodejs\node.exe" set "NODE=%ProgramFiles%\nodejs\node.exe"
+if exist "%DIR%node.exe" set "NODE=%DIR%node.exe"
+if defined NODE goto havenode
+echo Node.js download ho raha hai (ek hi baar, internet chahiye)...
+set "NEWNODE=%DIR%node_new.exe"
+curl -fL -o "%NEWNODE%" https://nodejs.org/dist/latest-v24.x/win-x64/node.exe
+powershell -NoProfile -Command "$s=Get-AuthenticodeSignature -LiteralPath $env:NEWNODE; if($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notlike '*OpenJS*'){exit 1}"
+if not errorlevel 1 move /y "%NEWNODE%" "%DIR%node.exe" >nul
+del "%NEWNODE%" >nul 2>nul
+if exist "%DIR%node.exe" set "NODE=%DIR%node.exe"
 if defined NODE goto havenode
 echo.
-echo Node.js install nahi hua. Website khul rahi hai: LTS version download karke install karo,
-echo phir ye file dobara chalao.
+echo Node.js download nahi hua. Internet check karo, ya website se LTS install karke ye file dobara chalao.
 start https://nodejs.org
 pause
 exit /b 1

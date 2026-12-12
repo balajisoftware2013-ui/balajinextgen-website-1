@@ -17,6 +17,7 @@ if not exist "%DIR%server.js" (
 set "NODE="
 for /f "delims=" %%i in ('where node 2^>nul') do if not defined NODE set "NODE=%%i"
 if not defined NODE if exist "%ProgramFiles%\nodejs\node.exe" set "NODE=%ProgramFiles%\nodejs\node.exe"
+if not defined NODE if exist "%DIR%node.exe" set "NODE=%DIR%node.exe"
 if not defined NODE (
   echo [X] Node.js install nahi hai. Install_Auto_Start.bat chalao, wo khud install karega.
   pause
