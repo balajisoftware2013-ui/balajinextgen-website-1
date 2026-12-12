@@ -24,7 +24,7 @@ if not defined NODE (
 )
 echo [OK] Node.js mila: %NODE%
 
-if not exist "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\TallySync_Connector.vbs" (
+if not exist "%DIR%open_tallysync.vbs" (
   echo [..] Auto start install nahi tha, ab install kar raha hoon...
   call "%DIR%Install_Auto_Start.bat"
   exit /b 0

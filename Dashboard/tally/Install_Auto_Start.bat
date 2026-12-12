@@ -41,7 +41,11 @@ echo Node: %NODE%
 set "VBS=%DIR%run_connector_hidden.vbs"
 > "%VBS%" echo Set s = CreateObject("WScript.Shell")
 >> "%VBS%" echo s.CurrentDirectory = "%DIR%"
->> "%VBS%" echo s.Run """%NODE%"" ""%DIR%server.js""", 0, False
+>> "%VBS%" echo Do
+>> "%VBS%" echo   code = s.Run("""%NODE%"" ""%DIR%server.js""", 0, True)
+>> "%VBS%" echo   If code = 3 Then Exit Do
+>> "%VBS%" echo   WScript.Sleep 5000
+>> "%VBS%" echo Loop
 
 set "STARTUP=%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup"
 copy /y "%VBS%" "%STARTUP%\TallySync_Connector.vbs" >nul
@@ -60,6 +64,16 @@ set "OPEN=%DIR%open_tallysync.vbs"
 > "%OPEN%" echo Set s = CreateObject("WScript.Shell")
 >> "%OPEN%" echo s.Run "wscript.exe ""%VBS%""", 0, False
 >> "%OPEN%" echo On Error Resume Next
+set "TALLYDIR="
+if exist "%ProgramFiles%\TallyPrime\tally.exe" set "TALLYDIR=%ProgramFiles%\TallyPrime"
+if not defined TALLYDIR if exist "C:\TallyPrime\tally.exe" set "TALLYDIR=C:\TallyPrime"
+if not defined TALLYDIR goto notally
+>> "%OPEN%" echo Set w = GetObject("winmgmts:\\.\root\cimv2")
+>> "%OPEN%" echo If w.ExecQuery("Select * From Win32_Process Where Name='tally.exe'").Count = 0 Then
+>> "%OPEN%" echo   s.CurrentDirectory = "%TALLYDIR%"
+>> "%OPEN%" echo   s.Run """%TALLYDIR%\tally.exe""", 1, False
+>> "%OPEN%" echo End If
+:notally
 >> "%OPEN%" echo For i = 1 To 30
 >> "%OPEN%" echo   ok = 0
 >> "%OPEN%" echo   Set h = CreateObject("MSXML2.ServerXMLHTTP.6.0")
@@ -87,6 +101,7 @@ del "%LNK%" >nul 2>nul
 if exist "%DESK%\Smart TallySync.lnk" del "%DESK%\Smart TallySync.url" >nul 2>nul
 
 echo Connector start kar raha hoon...
+for /f "tokens=5" %%p in ('netstat -ano ^| findstr /R /C:"127.0.0.1:7070 .*LISTENING"') do taskkill /F /FI "PID eq %%p" /IM node.exe >nul 2>nul
 start "" wscript.exe "%VBS%"
 
 set /a N=0

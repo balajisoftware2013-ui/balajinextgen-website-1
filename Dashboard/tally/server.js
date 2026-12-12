@@ -78,7 +78,7 @@ http.createServer(async (req, res) => {
     }
     res.writeHead(404); res.end('not found');
   } catch (e) { res.writeHead(500); res.end(String(e.message)); }
-}).on('error', e => { if (e.code === 'EADDRINUSE') process.exit(0); console.error(e.message); process.exit(1); })
+}).on('error', e => { if (e.code === 'EADDRINUSE') process.exit(3); console.error(e.message); process.exit(1); })
   .listen(PORT, '127.0.0.1', () => {
     console.log('Smart TallySync connector running at http://127.0.0.1:' + PORT);
     if (process.argv.includes('--open')) exec('start "" http://127.0.0.1:' + PORT + '/');
