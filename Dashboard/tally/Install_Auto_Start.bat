@@ -1,33 +1,86 @@
 @echo off
-setlocal
+setlocal EnableExtensions
+title Smart TallySync - Install auto start
+cd /d "%~dp0"
 set "DIR=%~dp0"
-where node >nul 2>nul
-if errorlevel 1 (
-  echo Node.js is not installed. Install it from https://nodejs.org then run this again.
-  start https://nodejs.org
+
+echo %DIR% | find /i "\Temp\" >nul
+if not errorlevel 1 (
+  echo.
+  echo ZIP ke andar se mat chalao. Pehle zip par Right click - Extract All karo, phir folder kholke chalao.
   pause
   exit /b 1
 )
+if not exist "%DIR%server.js" (
+  echo server.js is bat ke saath same folder mein nahi hai. Saari files ek folder mein rakho.
+  pause
+  exit /b 1
+)
+
+rem ---- find node.exe ----
+set "NODE="
+for /f "delims=" %%i in ('where node 2^>nul') do if not defined NODE set "NODE=%%i"
+if not defined NODE if exist "%ProgramFiles%\nodejs\node.exe" set "NODE=%ProgramFiles%\nodejs\node.exe"
+if not defined NODE if exist "%ProgramFiles(x86)%\nodejs\node.exe" set "NODE=%ProgramFiles(x86)%\nodejs\node.exe"
+if not defined NODE if exist "%LocalAppData%\Programs\nodejs\node.exe" set "NODE=%LocalAppData%\Programs\nodejs\node.exe"
+if defined NODE goto havenode
+
+echo Node.js nahi mila. Auto install try kar raha hoon (winget)...
+winget install -e --id OpenJS.NodeJS.LTS --silent --accept-package-agreements --accept-source-agreements
+if exist "%ProgramFiles%\nodejs\node.exe" set "NODE=%ProgramFiles%\nodejs\node.exe"
+if defined NODE goto havenode
+echo.
+echo Node.js install nahi hua. Website khul rahi hai: LTS version download karke install karo,
+echo phir ye file dobara chalao.
+start https://nodejs.org
+pause
+exit /b 1
+
+:havenode
+echo Node: %NODE%
 set "VBS=%DIR%run_connector_hidden.vbs"
-> "%VBS%" echo CreateObject("WScript.Shell").Run "cmd /c cd /d " ^& Chr(34) ^& "%DIR%" ^& Chr(34) ^& " ^& node server.js", 0, False
+> "%VBS%" echo Set s = CreateObject("WScript.Shell")
+>> "%VBS%" echo s.CurrentDirectory = "%DIR%"
+>> "%VBS%" echo s.Run """%NODE%"" ""%DIR%server.js""", 0, False
 
-rem start with Windows, no window
-copy /y "%VBS%" "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\TallySync_Connector.vbs" >nul
+set "STARTUP=%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup"
+copy /y "%VBS%" "%STARTUP%\TallySync_Connector.vbs" >nul
+if errorlevel 1 echo WARNING: Startup folder mein copy nahi hua: %STARTUP%
 
-rem page can start the connector by itself (tallysync://start)
 reg add "HKCU\Software\Classes\tallysync" /ve /d "URL:TallySync" /f >nul
 reg add "HKCU\Software\Classes\tallysync" /v "URL Protocol" /d "" /f >nul
 reg add "HKCU\Software\Classes\tallysync\shell\open\command" /ve /d "wscript.exe \"%VBS%\"" /f >nul
+if errorlevel 1 echo WARNING: tallysync:// link register nahi hua.
 
-rem desktop icon
-> "%USERPROFILE%\Desktop\Smart TallySync.url" echo [InternetShortcut]
->> "%USERPROFILE%\Desktop\Smart TallySync.url" echo URL=http://127.0.0.1:7070/
+set "DESK="
+for /f "delims=" %%d in ('powershell -NoProfile -Command "[Environment]::GetFolderPath('Desktop')" 2^>nul') do set "DESK=%%d"
+if not defined DESK set "DESK=%USERPROFILE%\Desktop"
+> "%DESK%\Smart TallySync.url" echo [InternetShortcut]
+>> "%DESK%\Smart TallySync.url" echo URL=http://127.0.0.1:7070/
 
-rem start now and open the app
+echo Connector start kar raha hoon...
 start "" wscript.exe "%VBS%"
-timeout /t 3 >nul
-start "" http://127.0.0.1:7070/
+
+set /a N=0
+:wait
+timeout /t 1 >nul
+curl -s http://127.0.0.1:7070/ping 2>nul | find "ok" >nul
+if not errorlevel 1 goto good
+set /a N+=1
+if %N% lss 12 goto wait
 
 echo.
-echo Done. The connector starts with Windows. Use the "Smart TallySync" icon on the Desktop.
+echo FAILED: connector start nahi hua. Neeche error dikhega:
+echo ------------------------------------------------
+"%NODE%" "%DIR%server.js"
+echo ------------------------------------------------
+echo Is error ka screenshot bhejo.
+pause
+exit /b 1
+
+:good
+echo.
+echo DONE. Connector chal raha hai aur Windows ke saath auto start hoga.
+echo Desktop par "Smart TallySync" icon se kholo.
+start "" http://127.0.0.1:7070/
 pause
