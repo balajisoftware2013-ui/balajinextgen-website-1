@@ -1,36 +1,33 @@
 @echo off
 setlocal
-title Smart TallySync - one-time setup
-cd /d "%~dp0"
-echo.
-echo  Setting up Smart TallySync (one time only)...
-echo.
-call "%~dp0node_path.cmd"
-if not defined NODE (
-  echo  Installing Node.js (needed once). Please wait, and click Yes if Windows asks...
-  winget install -e --id OpenJS.NodeJS.LTS --silent --accept-package-agreements --accept-source-agreements
-  call "%~dp0node_path.cmd"
-)
-if not defined NODE (
-  echo.
-  echo  Node.js could not be installed automatically.
-  echo  A download page will open. Install the LTS version, then double-click this setup again.
-  start "" https://nodejs.org
+set "DIR=%~dp0"
+where node >nul 2>nul
+if errorlevel 1 (
+  echo Node.js is not installed. Install it from https://nodejs.org then run this again.
+  start https://nodejs.org
   pause
   exit /b 1
 )
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$w=New-Object -ComObject WScript.Shell;$s=$w.CreateShortcut([Environment]::GetFolderPath('Desktop')+'\Smart TallySync.lnk');$s.TargetPath='%~dp0Open_TallySync.bat';$s.WorkingDirectory='%~dp0';$s.IconLocation='%SystemRoot%\System32\shell32.dll,13';$s.WindowStyle=7;$s.Save();$t=$w.CreateShortcut([Environment]::GetFolderPath('Startup')+'\Smart TallySync connector.lnk');$t.TargetPath='wscript.exe';$t.Arguments='//nologo \"%~dp0hidden.vbs\"';$t.WorkingDirectory='%~dp0';$t.WindowStyle=7;$t.Save()"
+set "VBS=%DIR%run_connector_hidden.vbs"
+> "%VBS%" echo CreateObject("WScript.Shell").Run "cmd /c cd /d " ^& Chr(34) ^& "%DIR%" ^& Chr(34) ^& " ^& node server.js", 0, False
+
+rem start with Windows, no window
+copy /y "%VBS%" "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\TallySync_Connector.vbs" >nul
+
+rem page can start the connector by itself (tallysync://start)
 reg add "HKCU\Software\Classes\tallysync" /ve /d "URL:TallySync" /f >nul
 reg add "HKCU\Software\Classes\tallysync" /v "URL Protocol" /d "" /f >nul
-reg add "HKCU\Software\Classes\tallysync\shell\open\command" /ve /d "wscript.exe \"%~dp0hidden.vbs\"" /f >nul
+reg add "HKCU\Software\Classes\tallysync\shell\open\command" /ve /d "wscript.exe \"%VBS%\"" /f >nul
+
+rem desktop icon
+> "%USERPROFILE%\Desktop\Smart TallySync.url" echo [InternetShortcut]
+>> "%USERPROFILE%\Desktop\Smart TallySync.url" echo URL=http://127.0.0.1:7070/
+
+rem start now and open the app
+start "" wscript.exe "%VBS%"
+timeout /t 3 >nul
+start "" http://127.0.0.1:7070/
+
 echo.
-echo  Done. A "Smart TallySync" icon is now on your Desktop, and it starts by itself with Windows.
-echo.
-echo  ONE THING TO CHECK IN TALLY (once):
-echo    F1 Help ^> Settings ^> Connectivity ^> Client/Server configuration
-echo    TallyPrime acts as: Both    Port: 9000      then restart Tally.
-echo.
-echo  If the page ever says Tally was not found, double-click Diagnose_Tally.bat.
-echo.
-call "%~dp0Open_TallySync.bat"
+echo Done. The connector starts with Windows. Use the "Smart TallySync" icon on the Desktop.
 pause
