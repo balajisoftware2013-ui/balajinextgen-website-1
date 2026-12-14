@@ -32,7 +32,7 @@ const ORDER_FIELDS = Object.freeze({
 
 const READ_ACTIONS = new Set([
   "GET_TABLE_FLOOR",
-  "GET_PENDING_KOT"
+  "GET_PENDING_KOT", "GET_DSR_RANGE"
 ]);
 
 const WRITE_ACTIONS = new Set([
@@ -1236,7 +1236,7 @@ export default {
 
         const result = await rpc(
 
-          "bnx810_transaction_v4",
+          action === "GET_DSR_RANGE" ? "bnx813_report_v1" : "bnx810_transaction_v4",
 
           {
 
