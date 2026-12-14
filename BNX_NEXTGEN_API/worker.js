@@ -7,7 +7,7 @@
 // STAGING SAFE MODE
 // =====================================================
 
-const VERSION = "BNX814_V1";
+const VERSION = "BNX817_V1";
 
 const MAX_BODY = 32768;
 
@@ -827,6 +827,8 @@ export default {
       // 14. ROUTE SELECTION
       // ==============================================
 
+      const isHistory = request.method === "GET" && path === "/api/v1/history/bills";
+
       const isBootstrap =
 
         request.method === "GET" &&
@@ -856,6 +858,7 @@ export default {
           : null;
 
       if (
+        !isHistory &&
         !isBootstrap &&
         !isPrinter &&
         !isAction &&
@@ -876,6 +879,11 @@ export default {
       let body = {};
 
       let action = "";
+
+      if (isHistory) {
+        action = "GET_HISTORY_BILLS";
+        body = { payload: { from_date: url.searchParams.get("from_date"), to_date: url.searchParams.get("to_date"), limit: url.searchParams.get("limit") || 100, offset: url.searchParams.get("offset") || 0 } };
+      }
 
       if (isAction) {
 
@@ -1108,7 +1116,7 @@ export default {
 
       if (
 
-        isAction &&
+        (isAction || isHistory) &&
 
         (
 
@@ -1236,7 +1244,7 @@ export default {
 
         const result = await rpc(
 
-          action === "GET_HISTORY_BILLS" ? "bnx814_history_v1" : action === "GET_DSR_RANGE" ? "bnx813_report_v1" : "bnx810_transaction_v4",
+          action === "GET_HISTORY_BILLS" ? "bnx817_history_v1" : action === "GET_DSR_RANGE" ? "bnx813_report_v1" : "bnx810_transaction_v4",
 
           {
 
