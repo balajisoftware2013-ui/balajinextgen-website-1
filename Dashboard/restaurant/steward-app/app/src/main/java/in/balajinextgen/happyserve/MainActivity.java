@@ -18,6 +18,7 @@ public class MainActivity extends Activity {
  private boolean trusted(Uri u) { return "https".equals(u.getScheme()) && ("www.balajinextgen.in".equalsIgnoreCase(u.getHost()) || "balajinextgen.in".equalsIgnoreCase(u.getHost())) && (u.getPort()==-1 || u.getPort()==443); }
  @Override public void onCreate(Bundle state) {
   super.onCreate(state);
+  getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
   root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setBackgroundColor(Color.WHITE);
   root.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());return i;});
   setContentView(root);
