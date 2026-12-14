@@ -7,7 +7,7 @@
 // STAGING SAFE MODE
 // =====================================================
 
-const VERSION = "BNX817_V1";
+const VERSION = "BNX825_V1";
 
 const MAX_BODY = 32768;
 
