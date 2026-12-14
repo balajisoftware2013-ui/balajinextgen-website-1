@@ -7,7 +7,7 @@
 // STAGING SAFE MODE
 // =====================================================
 
-const VERSION = "BNX810_V4";
+const VERSION = "BNX814_V1";
 
 const MAX_BODY = 32768;
 
@@ -32,7 +32,7 @@ const ORDER_FIELDS = Object.freeze({
 
 const READ_ACTIONS = new Set([
   "GET_TABLE_FLOOR",
-  "GET_PENDING_KOT", "GET_DSR_RANGE"
+  "GET_PENDING_KOT", "GET_DSR_RANGE", "GET_HISTORY_BILLS"
 ]);
 
 const WRITE_ACTIONS = new Set([
@@ -1236,7 +1236,7 @@ export default {
 
         const result = await rpc(
 
-          action === "GET_DSR_RANGE" ? "bnx813_report_v1" : "bnx810_transaction_v4",
+          action === "GET_HISTORY_BILLS" ? "bnx814_history_v1" : action === "GET_DSR_RANGE" ? "bnx813_report_v1" : "bnx810_transaction_v4",
 
           {
 
