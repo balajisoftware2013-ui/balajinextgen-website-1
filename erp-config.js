@@ -438,6 +438,7 @@ function _normalise(raw) {
 const ERP = {
 
   saveSession(data){
+    if(window.BNX818) window.BNX818.logout();
     // data here is already _normalise()'d by erpApiRequest
     // but we run it again just in case called directly
     const n = _normalise(data);
@@ -474,6 +475,7 @@ const ERP = {
   getClient()  { return localStorage.getItem(ERP_KEYS.CLIENT)  || ''; },
 
   _clearStorage(){
+    if(window.BNX818) window.BNX818.logout();
     Object.values(ERP_KEYS).forEach(k => { localStorage.removeItem(k); sessionStorage.removeItem(k); });
     /* also clear alternate session keys from other ERP versions */
     ['erp_session_v1','erp_session_v2','erp_activity_log','erp_clients_cache'].forEach(function(k){
@@ -723,3 +725,12 @@ async function erpAuthApi(payload)     { return erpApiRequest(payload, 'V2_AUTH'
    Works on: every page that loads erp-config.js
 ═══════════════════════════════════════════════════════════════ */
 // BNX731: no inactivity logout. Server expiry and manual logout remain authoritative.
+
+// BNX818: explicit staging reads; existing ERP routing remains unchanged.
+window.BNX_CLOUD_CONFIG=Object.freeze({mode:"STAGING",writesEnabled:false,historyOnly:true});
+ERP.cloudHistory=function(from,to,limit=100,offset=0,location="LOC00001"){
+  if(!ERP.getUser() || !ERP.getClient()) throw Error("ERP login required");
+  if(!window.BNX818) throw Error("Load BNX_NEXTGEN_API/bnx-api.js first");
+  return window.BNX818.history(ERP.getClient(),location,from,to,limit,offset);
+};
+window.addEventListener("storage",function(e){if(e.key===null || Object.values(ERP_KEYS).includes(e.key)){if(window.BNX818)window.BNX818.logout();}});
