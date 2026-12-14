@@ -734,3 +734,7 @@ ERP.cloudHistory=function(from,to,limit=100,offset=0,location="LOC00001"){
   return window.BNX818.history(ERP.getClient(),location,from,to,limit,offset);
 };
 window.addEventListener("storage",function(e){if(e.key===null || Object.values(ERP_KEYS).includes(e.key)){if(window.BNX818)window.BNX818.logout();}});
+
+// BNX825: explicit authenticated SQL reads; legacy production writes unchanged.
+ERP.connectCloud=async function(email,password){if(!ERP.getUser()||!ERP.getClient()||!ERP.getSession())throw Error('ERP login required');return window.BNX825.login(email,password,ERP.getClient());};
+ERP.cloudStatus=function(){return {production:'GOOGLE_SHEETS',target:'SUPABASE',authenticated:!!window.BNX825?.connected(),writesEnabled:false};};
