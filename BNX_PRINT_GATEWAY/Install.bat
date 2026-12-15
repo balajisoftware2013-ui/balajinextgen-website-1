@@ -1,5 +1,5 @@
 @echo off
-setlocal
-echo Installation blocked: live print worker API is not available.
-echo Run Printer-Test.bat for network diagnostics.
-exit /b 2
+powershell.exe -NoProfile -File "%~dp0print-gateway.ps1" -Mode Register
+set "RC=%ERRORLEVEL%"
+pause
+exit /b %RC%
