@@ -1,0 +1,2 @@
+BNX PRINT GATEWAY - DIAGNOSTIC ONLY
+Extract locally. Run Printer-Test.bat on a Windows PC on the restaurant LAN. No paper is printed. TCP reachability does not verify physical printing. Configuration is for CL00010 only; verify IPs before testing. Install and Start deliberately refuse activation. Current worker exposes printer settings, not authenticated claim/finish or rendered print jobs. No credentials included. No live changes. PowerShell runtime not tested on Windows. Do not replace existing QZ printing.
