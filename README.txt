@@ -1,1 +1,8 @@
-BNX857 targeted session recovery, NOT live SQL activation. Back up deployed files. Replace four files at matching paths only if deployed baseline is BNX855. Sign in again via original login. SQL login remains separate. No pending storage deletion. SQL writes remain disabled. Changed scripts syntax checked; no live browser or printer test. Existing HTML source from BNX855_FINAL_BROWSER_REPAIR.zip. Do not enable transaction controls.
+BNX860 SAFE CONSOLIDATED - NOT LIVE SQL CUTOVER
+Back up deployed files. Replace only the two Dashboard HTML files initially.
+SQL diagnostic floating buttons are opt-in via ?sqlDiagnostics=1 (or &sqlDiagnostics=1).
+Normal ERP login and legacy billing are unchanged. No automatic SQL authentication or live SQL writes implemented.
+API files are reference copies of previous releases; worker V6 already deployed, do not redeploy unnecessarily.
+LOCAL_ONLY gateway files must not be published to Netlify. Registration/configuration only, no physical print engine.
+Keep QZ and all SQL write/print controls disabled. Do not clear pending local transactions.
+Production cutover requires verified authentication, complete live data reconciliation, transactional UI integration and physical print testing.
