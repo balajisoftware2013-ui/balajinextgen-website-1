@@ -2,6 +2,8 @@
 (function(W){'use strict';
 const base='https://balaji-nextgen-api.balajisoftware2013.workers.dev';
 let token='';
+let expiresAt=0;
+function validToken(){return !!token && Date.now()<expiresAt;}
  async function login(email,password,client){
    W.BNX825.logout();
    const epoch=generation;
@@ -17,15 +19,15 @@ let token='';
 
 const pending=new Map();
 const masters=new Map();
-function bootstrap(client,refresh=false){if(!token)throw Error('Supabase login required');const hit=masters.get(client);if(!refresh&&hit&&Date.now()-hit.at<60000)return Promise.resolve(structuredClone(hit.data));return once('master:'+client,async()=>{const epoch=generation;const data=await call('/api/v1/bootstrap?client_id='+encodeURIComponent(client));if(epoch!==generation)throw Error("SESSION_CHANGED");masters.set(client,{at:Date.now(),data});return data;}).then(data=>structuredClone(data));}
+function bootstrap(client,refresh=false){if(!validToken())throw Error('Supabase login required');const hit=masters.get(client);if(!refresh&&hit&&Date.now()-hit.at<60000)return Promise.resolve(structuredClone(hit.data));return once('master:'+client,async()=>{const epoch=generation;const data=await call('/api/v1/bootstrap?client_id='+encodeURIComponent(client));if(epoch!==generation)throw Error("SESSION_CHANGED");masters.set(client,{at:Date.now(),data});return data;}).then(data=>structuredClone(data));}
 let generation=0;
 function once(key,fn){key=generation+':'+key;if(pending.has(key))return pending.get(key);const epoch=generation;const job=Promise.resolve().then(()=>{if(epoch!==generation)throw Error("SESSION_CHANGED");return fn();}).finally(()=>pending.delete(key));pending.set(key,job);return job;}
-async function call(path,body){const epoch=generation;const c=new AbortController(),t=setTimeout(()=>c.abort(),20000);try{const r=await fetch(base+path,{method:body?'POST':'GET',headers:{...(token?{Authorization:'Bearer '+token}:{}),...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,signal:c.signal,cache:'no-store',credentials:'omit'});const j=await r.json();if(epoch!==generation)throw Error("SESSION_CHANGED");if(!r.ok||j.success!==true)throw Error(j.error||('HTTP '+r.status));return j;}finally{clearTimeout(t);}}
+async function call(path,body){const epoch=generation;const c=new AbortController(),t=setTimeout(()=>c.abort(),20000);try{const r=await fetch(base+path,{method:body?'POST':'GET',headers:{...(token?{Authorization:'Bearer '+token}:{}),...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,signal:c.signal,cache:'no-store',credentials:'omit'});const j=await r.json();if(epoch!==generation)throw Error("SESSION_CHANGED");if(r.status===401){W.BNX825.logout();throw Error('SQL session rejected; sign in again');}if(!r.ok||j.success!==true)throw Error(j.error||('HTTP '+r.status));return j;}finally{clearTimeout(t);}}
 const reads=['GET_TABLE_FLOOR','GET_PENDING_KOT','GET_DSR_RANGE','GET_HISTORY_BILLS'];
 const writes=['SAVE_ORDER','SAVE_BILL','SAVE_PAYMENT','RECEIVE_DUE'];
 function read(action,client,location='LOC00001',payload={}){
  if(!reads.includes(action))throw Error('Unsupported read');
- if(!token)throw Error('Supabase login required');
+ if(!validToken())throw Error('Supabase login required');
  if(typeof client!=='string'||!client||typeof location!=='string'||!location)throw Error('Client and location required');
  const body={action,clientId:client,locationId:location,payload:structuredClone(payload)};
  return once(JSON.stringify(body),async()=>{
@@ -50,6 +52,6 @@ async function stagingWrite(action,client,location,requestId,payload){
  }catch(e){throw Object.assign(Error('SQL write not confirmed: '+e.message),{outcomeUnknown:true,requestId});}
 }
 function write(){return Promise.reject(Error('LIVE_POS_SQL_ROUTING_NOT_ACTIVATED'));}
-function status(){return {version:'BNX850_V1',sqlConnected:!!token,writesEnabled:false,pendingRequests:pending.size,sessionGeneration:generation};}
-W.BNX825=W.BNX818=W.BNX815=W.BNX814=W.BNX813=W.BNX812=Object.freeze({version:"BNX850_V1",status,requestId:()=>"BNX841-"+crypto.randomUUID(),login,connected:()=>!!token,history(client,location,from,to,limit=100,offset=0){return read("GET_HISTORY_BILLS",client,location,{from_date:from,to_date:to,limit,offset});},setToken(v){if(!/^[\w-]+\.[\w-]+\.[\w-]+$/.test(v))throw Error('Valid Supabase access token required');token=v;generation++;pending.clear();masters.clear();},logout(){token='';generation++;pending.clear();masters.clear();},health:()=>call('/health'),bootstrap,read,write,stagingWrite,printers:(client,location='LOC00001')=>call('/api/v1/print-settings?client_id='+encodeURIComponent(client)+'&location_id='+encodeURIComponent(location))});
+function status(){return {version:'BNX857_RECOVERY_V1',sqlConnected:validToken(),writesEnabled:false,pendingRequests:pending.size,sessionGeneration:generation};}
+W.BNX825=W.BNX818=W.BNX815=W.BNX814=W.BNX813=W.BNX812=Object.freeze({version:"BNX857_RECOVERY_V1",status,requestId:()=>"BNX841-"+crypto.randomUUID(),login,connected:validToken,history(client,location,from,to,limit=100,offset=0){return read("GET_HISTORY_BILLS",client,location,{from_date:from,to_date:to,limit,offset});},setToken(v){if(!/^[\w-]+\.[\w-]+\.[\w-]+$/.test(v))throw Error('Valid Supabase access token required');const claims=JSON.parse(atob(v.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))); if(!Number.isFinite(claims.exp)||claims.exp*1000<=Date.now())throw Error('SQL session expired'); expiresAt=claims.exp*1000;token=v;generation++;pending.clear();masters.clear();},logout(){token='';expiresAt=0;generation++;pending.clear();masters.clear();},health:()=>call('/health'),bootstrap,read,write,stagingWrite,printers:(client,location='LOC00001')=>call('/api/v1/print-settings?client_id='+encodeURIComponent(client)+'&location_id='+encodeURIComponent(location))});
 })(window);
