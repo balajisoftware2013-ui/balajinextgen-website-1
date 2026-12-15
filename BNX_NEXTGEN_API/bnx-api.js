@@ -3,6 +3,24 @@
 const base='https://balaji-nextgen-api.balajisoftware2013.workers.dev';
 let token='';
 let expiresAt=0;
+let refreshToken='', refreshJob=null;
+const authBase='https://pezyhjheqznkmrqblwgl.supabase.co/auth/v1/token';
+const authKey='sb_publishable_Aj-OrZZWsYM8DOekAY2R2g_3qNOsh5Y';
+async function renew(){
+ if(!refreshToken)throw Error('SQL sign-in required');
+ if(refreshJob)return refreshJob;
+ const epoch=generation, old=refreshToken;
+ const c=new AbortController(), timer=setTimeout(()=>c.abort(),15000);
+ const job=(async()=>{try{
+ const r=await fetch(authBase+'?grant_type=refresh_token',{method:'POST',headers:{apikey:authKey,'Content-Type':'application/json'},body:JSON.stringify({refresh_token:old}),signal:c.signal,credentials:'omit',cache:'no-store'});
+ const j=await r.json();if(epoch!==generation)throw Error('SESSION_CHANGED');
+ if(!r.ok||!j.access_token||!j.refresh_token){if(r.status===400||r.status===401)W.BNX825.logout();throw Error('SQL session renewal failed');}
+ const exp=Number(j.expires_in);if(!Number.isFinite(exp)||exp<=0)throw Error('Invalid session expiry');
+ token=j.access_token;refreshToken=j.refresh_token;expiresAt=Date.now()+exp*1000;
+ }finally{clearTimeout(timer);}})();
+ refreshJob=job;try{return await job;}finally{if(refreshJob===job)refreshJob=null;}
+}
+async function ensure(){if(token&&Date.now()<expiresAt-60000)return;if(refreshToken)return renew();if(!validToken())throw Error('SQL sign-in required');}
 function validToken(){return !!token && Date.now()<expiresAt;}
  async function login(email,password,client){
    W.BNX825.logout();
@@ -12,22 +30,22 @@ function validToken(){return !!token && Date.now()<expiresAt;}
      const r=await fetch('https://pezyhjheqznkmrqblwgl.supabase.co/auth/v1/token?grant_type=password',{method:'POST',headers:{apikey:'sb_publishable_Aj-OrZZWsYM8DOekAY2R2g_3qNOsh5Y','Content-Type':'application/json'},body:JSON.stringify({email,password}),signal:c.signal,credentials:'omit',cache:'no-store'});
      const j=await r.json(); if(!r.ok||!j.access_token)throw Error('Supabase login failed');
      if(epoch!==generation)throw Error('SESSION_CHANGED');
-     W.BNX825.setToken(j.access_token); const active=generation;
+     W.BNX825.setToken(j.access_token); refreshToken=j.refresh_token||''; const active=generation;
      try {const result=await W.BNX825.bootstrap(client);if(active!==generation)throw Error('SESSION_CHANGED');return result;}catch(e){if(active===generation)W.BNX825.logout();throw e;}
    }finally{clearTimeout(t);}
  }
 
 const pending=new Map();
 const masters=new Map();
-function bootstrap(client,refresh=false){if(!validToken())throw Error('Supabase login required');const hit=masters.get(client);if(!refresh&&hit&&Date.now()-hit.at<60000)return Promise.resolve(structuredClone(hit.data));return once('master:'+client,async()=>{const epoch=generation;const data=await call('/api/v1/bootstrap?client_id='+encodeURIComponent(client));if(epoch!==generation)throw Error("SESSION_CHANGED");masters.set(client,{at:Date.now(),data});return data;}).then(data=>structuredClone(data));}
+async function bootstrap(client,refresh=false){await ensure();const hit=masters.get(client);if(!refresh&&hit&&Date.now()-hit.at<60000)return Promise.resolve(structuredClone(hit.data));return once('master:'+client,async()=>{const epoch=generation;const data=await call('/api/v1/bootstrap?client_id='+encodeURIComponent(client));if(epoch!==generation)throw Error("SESSION_CHANGED");masters.set(client,{at:Date.now(),data});return data;}).then(data=>structuredClone(data));}
 let generation=0;
 function once(key,fn){key=generation+':'+key;if(pending.has(key))return pending.get(key);const epoch=generation;const job=Promise.resolve().then(()=>{if(epoch!==generation)throw Error("SESSION_CHANGED");return fn();}).finally(()=>pending.delete(key));pending.set(key,job);return job;}
-async function call(path,body){const epoch=generation;const c=new AbortController(),t=setTimeout(()=>c.abort(),20000);try{const r=await fetch(base+path,{method:body?'POST':'GET',headers:{...(token?{Authorization:'Bearer '+token}:{}),...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,signal:c.signal,cache:'no-store',credentials:'omit'});const j=await r.json();if(epoch!==generation)throw Error("SESSION_CHANGED");if(r.status===401){W.BNX825.logout();throw Error('SQL session rejected; sign in again');}if(!r.ok||j.success!==true)throw Error(j.error||('HTTP '+r.status));return j;}finally{clearTimeout(t);}}
+async function call(path,body){if(path!=='/health')await ensure();const epoch=generation;const c=new AbortController(),t=setTimeout(()=>c.abort(),20000);try{const r=await fetch(base+path,{method:body?'POST':'GET',headers:{...(token?{Authorization:'Bearer '+token}:{}),...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,signal:c.signal,cache:'no-store',credentials:'omit'});const j=await r.json();if(epoch!==generation)throw Error("SESSION_CHANGED");if(r.status===401){W.BNX825.logout();throw Error('SQL session rejected; sign in again');}if(!r.ok||j.success!==true)throw Error(j.error||('HTTP '+r.status));return j;}finally{clearTimeout(t);}}
 const reads=['GET_TABLE_FLOOR','GET_PENDING_KOT','GET_DSR_RANGE','GET_HISTORY_BILLS'];
 const writes=['SAVE_ORDER','SAVE_BILL','SAVE_PAYMENT','RECEIVE_DUE'];
-function read(action,client,location='LOC00001',payload={}){
+async function read(action,client,location='LOC00001',payload={}){
  if(!reads.includes(action))throw Error('Unsupported read');
- if(!validToken())throw Error('Supabase login required');
+ await ensure();
  if(typeof client!=='string'||!client||typeof location!=='string'||!location)throw Error('Client and location required');
  const body={action,clientId:client,locationId:location,payload:structuredClone(payload)};
  return once(JSON.stringify(body),async()=>{
@@ -52,6 +70,6 @@ async function stagingWrite(action,client,location,requestId,payload){
  }catch(e){throw Object.assign(Error('SQL write not confirmed: '+e.message),{outcomeUnknown:true,requestId});}
 }
 function write(){return Promise.reject(Error('LIVE_POS_SQL_ROUTING_NOT_ACTIVATED'));}
-function status(){return {version:'BNX857_RECOVERY_V1',sqlConnected:validToken(),writesEnabled:false,pendingRequests:pending.size,sessionGeneration:generation};}
-W.BNX825=W.BNX818=W.BNX815=W.BNX814=W.BNX813=W.BNX812=Object.freeze({version:"BNX857_RECOVERY_V1",status,requestId:()=>"BNX841-"+crypto.randomUUID(),login,connected:validToken,history(client,location,from,to,limit=100,offset=0){return read("GET_HISTORY_BILLS",client,location,{from_date:from,to_date:to,limit,offset});},setToken(v){if(!/^[\w-]+\.[\w-]+\.[\w-]+$/.test(v))throw Error('Valid Supabase access token required');const claims=JSON.parse(atob(v.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))); if(!Number.isFinite(claims.exp)||claims.exp*1000<=Date.now())throw Error('SQL session expired'); expiresAt=claims.exp*1000;token=v;generation++;pending.clear();masters.clear();},logout(){token='';expiresAt=0;generation++;pending.clear();masters.clear();},health:()=>call('/health'),bootstrap,read,write,stagingWrite,printers:(client,location='LOC00001')=>call('/api/v1/print-settings?client_id='+encodeURIComponent(client)+'&location_id='+encodeURIComponent(location))});
+function status(){return {version:'BNX860_SESSION_V1',sqlConnected:validToken()||!!refreshToken,writesEnabled:false,pendingRequests:pending.size,sessionGeneration:generation};}
+W.BNX825=W.BNX818=W.BNX815=W.BNX814=W.BNX813=W.BNX812=Object.freeze({version:"BNX860_SESSION_V1",status,requestId:()=>"BNX841-"+crypto.randomUUID(),login,connected:()=>validToken()||!!refreshToken,history(client,location,from,to,limit=100,offset=0){return read("GET_HISTORY_BILLS",client,location,{from_date:from,to_date:to,limit,offset});},setToken(v){if(!/^[\w-]+\.[\w-]+\.[\w-]+$/.test(v))throw Error('Valid Supabase access token required');const claims=JSON.parse(atob(v.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))); if(!Number.isFinite(claims.exp)||claims.exp*1000<=Date.now())throw Error('SQL session expired'); refreshToken='';refreshJob=null;expiresAt=claims.exp*1000;token=v;generation++;pending.clear();masters.clear();},logout(){token='';refreshToken='';refreshJob=null;expiresAt=0;generation++;pending.clear();masters.clear();},health:()=>call('/health'),bootstrap,read,write,stagingWrite,printers:(client,location='LOC00001')=>call('/api/v1/print-settings?client_id='+encodeURIComponent(client)+'&location_id='+encodeURIComponent(location))});
 })(window);
