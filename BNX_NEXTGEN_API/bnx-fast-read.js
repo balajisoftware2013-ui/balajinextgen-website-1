@@ -2,7 +2,7 @@
 (function(W){
 'use strict';
 if(W.BNX840)return;
-const VERSION='BNX857_READ_V1',cache=new Map(),pending=new Map();
+const VERSION='BNX861_READ_V1',cache=new Map(),pending=new Map();
 let generation=0;
 function context(){
  if(!W.BNX839)throw new Error('SQL session bridge not loaded');
@@ -23,6 +23,8 @@ async function load(type,filter,force){
  if(session!==generation||current.client!==ctx.client||current.location!==ctx.location||current.sessionGeneration!==ctx.sessionGeneration)throw new Error('Session changed during SQL read');
  if(result.success!==true)throw new Error('SQL read failed');
  const output={...result,readTimeMs:Math.round(performance.now()-started)};
+ for(const [k,v] of cache)if(Date.now()-v.time>=2000)cache.delete(k);
+ if(cache.size>=128)cache.delete(cache.keys().next().value);
  cache.set(key,{time:Date.now(),data:output});
  return output;
  })();

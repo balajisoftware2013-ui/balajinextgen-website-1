@@ -50,7 +50,7 @@ async function read(action,client,location='LOC00001',payload={}){
  const body={action,clientId:client,locationId:location,payload:structuredClone(payload)};
  return once(JSON.stringify(body),async()=>{
    const j=await call('/api',body);
-   if(['GET_TABLE_FLOOR','GET_PENDING_KOT','GET_HISTORY_BILLS'].includes(action)&&
+   if(reads.includes(action)&&
       (j.clientId!==client||j.locationId!==location||j.action!==action||!j.data||typeof j.data!=='object'||Array.isArray(j.data)))throw Error('SQL_RESPONSE_MISMATCH');
    return j;
  }).then(j=>structuredClone(j));
@@ -60,6 +60,7 @@ async function stagingWrite(action,client,location,requestId,payload){
  if(!writes.includes(action)||!token||!client||!location||! /^[A-Za-z0-9_-]{16,100}$/.test(requestId))throw Error('Valid action, token, client, location and stable request ID required');
  if(!payload||typeof payload!=='object'||Array.isArray(payload))throw Error('Invalid payload');
  const epoch=generation;
+ await ensure();
  const health=await call('/health');
  if(epoch!==generation)throw Error('SESSION_CHANGED');
  if(health.mode!=='STAGING'||health.gatewayWritesEnabled!==true)throw Error('STAGING_TRANSACTION_WRITES_DISABLED');
@@ -70,6 +71,6 @@ async function stagingWrite(action,client,location,requestId,payload){
  }catch(e){throw Object.assign(Error('SQL write not confirmed: '+e.message),{outcomeUnknown:true,requestId});}
 }
 function write(){return Promise.reject(Error('LIVE_POS_SQL_ROUTING_NOT_ACTIVATED'));}
-function status(){return {version:'BNX860_SESSION_V1',sqlConnected:validToken()||!!refreshToken,writesEnabled:false,pendingRequests:pending.size,sessionGeneration:generation};}
-W.BNX825=W.BNX818=W.BNX815=W.BNX814=W.BNX813=W.BNX812=Object.freeze({version:"BNX860_SESSION_V1",status,requestId:()=>"BNX841-"+crypto.randomUUID(),login,connected:()=>validToken()||!!refreshToken,history(client,location,from,to,limit=100,offset=0){return read("GET_HISTORY_BILLS",client,location,{from_date:from,to_date:to,limit,offset});},setToken(v){if(!/^[\w-]+\.[\w-]+\.[\w-]+$/.test(v))throw Error('Valid Supabase access token required');const claims=JSON.parse(atob(v.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))); if(!Number.isFinite(claims.exp)||claims.exp*1000<=Date.now())throw Error('SQL session expired'); refreshToken='';refreshJob=null;expiresAt=claims.exp*1000;token=v;generation++;pending.clear();masters.clear();},logout(){token='';refreshToken='';refreshJob=null;expiresAt=0;generation++;pending.clear();masters.clear();},health:()=>call('/health'),bootstrap,read,write,stagingWrite,printers:(client,location='LOC00001')=>call('/api/v1/print-settings?client_id='+encodeURIComponent(client)+'&location_id='+encodeURIComponent(location))});
+function status(){return {version:'BNX861_SESSION_V1',sqlConnected:validToken()||!!refreshToken,writesEnabled:false,pendingRequests:pending.size,sessionGeneration:generation};}
+W.BNX825=W.BNX818=W.BNX815=W.BNX814=W.BNX813=W.BNX812=Object.freeze({version:"BNX861_SESSION_V1",status,requestId:()=>"BNX841-"+crypto.randomUUID(),login,connected:()=>validToken()||!!refreshToken,history(client,location,from,to,limit=100,offset=0){return read("GET_HISTORY_BILLS",client,location,{from_date:from,to_date:to,limit,offset});},setToken(v){if(!/^[\w-]+\.[\w-]+\.[\w-]+$/.test(v))throw Error('Valid Supabase access token required');const claims=JSON.parse(atob(v.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))); if(!Number.isFinite(claims.exp)||claims.exp*1000<=Date.now())throw Error('SQL session expired'); refreshToken='';refreshJob=null;expiresAt=claims.exp*1000;token=v;generation++;pending.clear();masters.clear();},logout(){token='';refreshToken='';refreshJob=null;expiresAt=0;generation++;pending.clear();masters.clear();},health:()=>call('/health'),bootstrap,read,write,stagingWrite,printers:(client,location='LOC00001')=>call('/api/v1/print-settings?client_id='+encodeURIComponent(client)+'&location_id='+encodeURIComponent(location))});
 })(window);
