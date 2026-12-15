@@ -1,1 +1,1 @@
-Merge folders into website root. Keep existing erp-config.js, icons, vendor scripts and printer files. Four API scripts included. SQL writes disabled. Existing POS routing unchanged. Browser and PWA install not tested.
+BNX850: explicit stagingWrite connector, server controls remain required. Existing POS handlers remain legacy. Do not enable staging writes for a live client until reconciliation and isolated testing. No automatic retry or fallback. SQL login uses existing connection panel. Original PWA icons preserved. No production activation.

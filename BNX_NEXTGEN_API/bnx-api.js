@@ -35,11 +35,21 @@ function read(action,client,location='LOC00001',payload={}){
    return j;
  }).then(j=>structuredClone(j));
 }
-function write(action,client,location,requestId,payload){
- if(!writes.includes(action)||!token||! /^[A-Za-z0-9_-]{16,100}$/.test(requestId))throw Error('Valid action, token and stable request ID required');
- // No browser-side switch can enable writes in this release.
- return Promise.reject(Object.assign(Error('STAGING_TRANSACTION_WRITES_DISABLED'),{code:'STAGING_TRANSACTION_WRITES_DISABLED',outcomeUnknown:false}));
+// Explicit staging API only. Never called by legacy POS handlers.
+async function stagingWrite(action,client,location,requestId,payload){
+ if(!writes.includes(action)||!token||!client||!location||! /^[A-Za-z0-9_-]{16,100}$/.test(requestId))throw Error('Valid action, token, client, location and stable request ID required');
+ if(!payload||typeof payload!=='object'||Array.isArray(payload))throw Error('Invalid payload');
+ const epoch=generation;
+ const health=await call('/health');
+ if(epoch!==generation)throw Error('SESSION_CHANGED');
+ if(health.mode!=='STAGING'||health.gatewayWritesEnabled!==true)throw Error('STAGING_TRANSACTION_WRITES_DISABLED');
+ const body={action,clientId:client,locationId:location,requestId,payload:structuredClone(payload)};
+ try{const j=await call('/api',body);
+ if(j.clientId!==client||j.locationId!==location||j.action!==action||j.requestId!==requestId||!j.data||typeof j.data!=='object'||Array.isArray(j.data))throw Error('SQL_RESPONSE_MISMATCH');
+ return j;
+ }catch(e){throw Object.assign(Error('SQL write not confirmed: '+e.message),{outcomeUnknown:true,requestId});}
 }
-function status(){return {version:'BNX842_V1',sqlConnected:!!token,writesEnabled:false,pendingRequests:pending.size,sessionGeneration:generation};}
-W.BNX825=W.BNX818=W.BNX815=W.BNX814=W.BNX813=W.BNX812=Object.freeze({version:"BNX842_V1",status,requestId:()=>"BNX841-"+crypto.randomUUID(),login,connected:()=>!!token,history(client,location,from,to,limit=100,offset=0){return read("GET_HISTORY_BILLS",client,location,{from_date:from,to_date:to,limit,offset});},setToken(v){if(!/^[\w-]+\.[\w-]+\.[\w-]+$/.test(v))throw Error('Valid Supabase access token required');token=v;generation++;pending.clear();masters.clear();},logout(){token='';generation++;pending.clear();masters.clear();},health:()=>call('/health'),bootstrap,read,write,printers:(client,location='LOC00001')=>call('/api/v1/print-settings?client_id='+encodeURIComponent(client)+'&location_id='+encodeURIComponent(location))});
+function write(){return Promise.reject(Error('LIVE_POS_SQL_ROUTING_NOT_ACTIVATED'));}
+function status(){return {version:'BNX850_V1',sqlConnected:!!token,writesEnabled:false,pendingRequests:pending.size,sessionGeneration:generation};}
+W.BNX825=W.BNX818=W.BNX815=W.BNX814=W.BNX813=W.BNX812=Object.freeze({version:"BNX850_V1",status,requestId:()=>"BNX841-"+crypto.randomUUID(),login,connected:()=>!!token,history(client,location,from,to,limit=100,offset=0){return read("GET_HISTORY_BILLS",client,location,{from_date:from,to_date:to,limit,offset});},setToken(v){if(!/^[\w-]+\.[\w-]+\.[\w-]+$/.test(v))throw Error('Valid Supabase access token required');token=v;generation++;pending.clear();masters.clear();},logout(){token='';generation++;pending.clear();masters.clear();},health:()=>call('/health'),bootstrap,read,write,stagingWrite,printers:(client,location='LOC00001')=>call('/api/v1/print-settings?client_id='+encodeURIComponent(client)+'&location_id='+encodeURIComponent(location))});
 })(window);
