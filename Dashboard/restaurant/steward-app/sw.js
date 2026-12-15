@@ -1,5 +1,5 @@
 /* BNX838 HappyServe: scoped, network-first shell; no transaction caching. */
-const CACHE = 'bnx-happyserve-shell-v838';
+const CACHE = 'bnx-happyserve-shell-v8491';
 const ROOT = new URL(self.registration.scope);
 const PAGE = new URL('steward-mobile.html', ROOT).href;
 self.addEventListener('install', e => e.waitUntil(self.skipWaiting()));
