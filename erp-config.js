@@ -438,6 +438,7 @@ function _normalise(raw) {
 const ERP = {
 
   saveSession(data){
+    try{sessionStorage.removeItem("BNX_SQL_TAB_SESSION_V3");}catch(e){}
     if(window.BNX818) window.BNX818.logout();
     // data here is already _normalise()'d by erpApiRequest
     // but we run it again just in case called directly
@@ -475,6 +476,7 @@ const ERP = {
   getClient()  { return localStorage.getItem(ERP_KEYS.CLIENT)  || ''; },
 
   _clearStorage(){
+    try{sessionStorage.removeItem("BNX_SQL_TAB_SESSION_V3");}catch(e){}
     if(window.BNX818) window.BNX818.logout();
     Object.values(ERP_KEYS).forEach(k => { localStorage.removeItem(k); sessionStorage.removeItem(k); });
     /* also clear alternate session keys from other ERP versions */
