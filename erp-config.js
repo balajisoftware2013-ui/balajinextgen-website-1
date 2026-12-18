@@ -11,6 +11,26 @@
          requireLogin redirects to login page (not history.back)
 ============================================================ */
 
+/* BNX-SESSION-FIX: when the server says "Invalid or expired session" for the token this browser is really using,
+   remember it. login.html then shows the login form instead of sending you straight back to the dashboard (the loop). */
+(function(){
+  if(window.__bnxSessGuard||!window.fetch)return; window.__bnxSessGuard=1;
+  var of=window.fetch;
+  window.fetch=function(u,o){
+    var p=of.apply(this,arguments);
+    try{
+      if(o&&String(o.method||'').toUpperCase()==='POST'&&/script\.google(usercontent)?\.com/.test(String((u&&u.url)||u))){
+        p.then(function(r){ return r.clone().text().then(function(t){
+          if(!/invalid or expired session/i.test(String(t).slice(0,600)))return;
+          var sent=''; try{sent=JSON.parse(o.body).sessionToken||'';}catch(e){}
+          if(sent&&sent===localStorage.getItem('ERP_SESSION'))localStorage.setItem('ERP_SESSION_DEAD','1');
+        }); }).catch(function(){});
+      }
+    }catch(e){}
+    return p;
+  };
+})();
+
 const ERP_REGISTRY_SHEET_ID   = '1FuNJ_XejE2ekYTnk71wXVZ79hRJgu7pmIA6fuE-Iu7I';
 const ERP_REGISTRY_SHEET_NAME = 'TEMPLATE_REGISTRY';
 
@@ -446,6 +466,7 @@ const ERP = {
 
     if(n.status !== 'success' || !n.sessionToken) throw new Error('Login did not return a valid session token');
     Object.values(ERP_KEYS).forEach(k => sessionStorage.removeItem(k));
+    try{localStorage.removeItem('ERP_SESSION_DEAD');}catch(e){}
     localStorage.setItem('erp_last_active', String(Date.now()));
     localStorage.setItem(ERP_KEYS.USER,    JSON.stringify(n));
     localStorage.setItem(ERP_KEYS.SESSION, n.sessionToken || '');
@@ -479,6 +500,7 @@ const ERP = {
     try{sessionStorage.removeItem("BNX_SQL_TAB_SESSION_V3");}catch(e){}
     if(window.BNX818) window.BNX818.logout();
     Object.values(ERP_KEYS).forEach(k => { localStorage.removeItem(k); sessionStorage.removeItem(k); });
+    try{localStorage.removeItem('ERP_SESSION_DEAD');}catch(e){}
     /* also clear alternate session keys from other ERP versions */
     ['erp_session_v1','erp_session_v2','erp_activity_log','erp_clients_cache'].forEach(function(k){
       try{ localStorage.removeItem(k); }catch(e){}
