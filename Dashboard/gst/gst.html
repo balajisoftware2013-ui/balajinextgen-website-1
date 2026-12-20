@@ -1955,13 +1955,13 @@ function dueCard() {
    folder each time, or drop files on the page. Data is auto-saved on this device and the last client opens automatically. */
 GST.importedFiles = GST.importedFiles || {};
 const isoMonth = r => r.sourcePeriod || String(r.date || '').slice(0, 7);
-const looksGst = n => /gst|_r1_|\br1\b|\b3b\b|\b2b\b|returns_|sales|purch|daybook|outward|inward|itc|\d{2}[A-Z]{5}\d{4}[A-Z][0-9A-Z]Z[0-9A-Z]/i.test(String(n || '').split('/').pop());
+const looksGst = n => /gst|gstr|return|summary|filed|download|annexure|_r1_|\br1\b|\b3b\b|\b2b\b|returns_|sales|purch|daybook|outward|inward|itc|\d{2}[A-Z]{5}\d{4}[A-Z][0-9A-Z]Z[0-9A-Z]/i.test(String(n || '').split('/').pop());
 async function importOne(file) {
   const name = file.name, low = name.toLowerCase();
   const fg = (name.toUpperCase().match(/\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]/) || [''])[0];
   if (fg && GST.client && fg !== GST.client.gstin) throw Error('SKIP: file of GSTIN ' + fg + ' (other client)');
   if (/\.zip$/.test(low)) return importZip(file);
-  if (/\.xlsx?$/.test(low)) return import2BExcel(file);
+  if (/\.xlsx?$/.test(low)) { const r1 = window.importR1Excel ? await window.importR1Excel(file) : null; return r1 || import2BExcel(file); }
   if (/\.json$/.test(low)) {
     const d = JSON.parse(await file.text()), kind = kindOfJson(d);
     if (!kind) throw Error(d && d.client ? 'workpaper / backup — use Import JSON' : 'not a GSTR-1, GSTR-3B or GSTR-2B JSON');
@@ -1984,7 +1984,7 @@ async function importMany(items) {   /* items: [{file, fp?, name?}] */
   requireClient(); const msgs = [];
   for (const it of items) { const fp = it.fp || (it.file.name + '|' + it.file.size + '|' + it.file.lastModified), nm = it.name || it.file.name;
     try { const m = await importOne(it.file); GST.importedFiles[fp] = { ok: true, msg: m, at: Date.now(), name: nm }; msgs.push('✓ ' + nm + ' → ' + m); }
-    catch (e) { const other = /^SKIP: |is not the active client|does not match active client/.test(e.message);
+    catch (e) { const other = /^SKIP: |is not the active client|does not match active client/.test(e.message) || (it.auto && /^(not a GSTR|no return tables|CSV name must|workpaper \/ backup)/.test(e.message));
       if (other) { GST.importedFiles[fp] = { ok: false, skip: true, msg: e.message.replace(/^SKIP: /, ''), at: Date.now(), name: nm }; if (!it.auto) msgs.push('– ' + nm + ': skipped — ' + e.message.replace(/^SKIP: /, '')); continue; }
       GST.importedFiles[fp] = { ok: false, msg: e.message, at: Date.now(), name: nm }; msgs.push('✗ ' + nm + ': ' + e.message); } }
   silentSave(); drawGST(); return msgs;
@@ -2451,6 +2451,42 @@ drawGST();
   const rows = (wb, name) => { const sh = wb.SheetNames.find(n => n.trim().toUpperCase() === name); return sh ? XLSX.utils.sheet_to_json(wb.Sheets[sh], { header: 1, raw: true, defval: '' }) : null; };
 
   /* GSTR-2B Excel downloaded from gst.gov.in (Returns › GSTR-2B › Generate Excel file to download) */
+/* GSTR-1 Excel (portal "Download Excel" / offline-tool export) → same structure as the GSTR-1 JSON, then the normal reader */
+window.importR1Excel = async function (file) {
+  const X = await loadXlsx(), wb = X.read(await file.arrayBuffer(), { type: 'array' });
+  const map = {}; wb.SheetNames.forEach(n => { map[n.trim().toLowerCase()] = n; });
+  const has = k => !!map[k];
+  if (!has('b2b') || !(has('hsn') || has('b2cs') || has('docs') || has('summary')) || has('read me') || has('readme') || has('itc available')) return null;   /* not a GSTR-1 Excel (2B Excel goes to the 2B reader) */
+  const grid = n => map[n] ? X.utils.sheet_to_json(wb.Sheets[map[n]], { header: 1, raw: true, defval: '' }) : [];
+  const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+  const table = n => { const g = grid(n); let hi = g.findIndex(r => r.filter(c => String(c).trim()).length >= 4 && r.some(c => /taxable|invoice|rate/i.test(String(c)))); if (hi < 0) return [];
+    const head = g[hi].map(norm); return g.slice(hi + 1).filter(r => r.some(c => String(c).trim() !== '')).map(r => { const o = {}; head.forEach((h, i) => { if (h) o[h] = r[i]; }); return o; }); };
+  const pick = (o, ...keys) => { for (const k of keys) { const f = Object.keys(o).find(h => h === k || h.startsWith(k)); if (f !== undefined && String(o[f]).trim() !== '') return o[f]; } return ''; };
+  const num = v => { const x = Number(String(v).replace(/,/g, '')); return isFinite(x) ? x : 0; };
+  const det = o => ({ txval: num(pick(o, 'taxablevalue', 'taxableval')), iamt: num(pick(o, 'integratedtax', 'igst')), camt: num(pick(o, 'centraltax', 'cgst')), samt: num(pick(o, 'stateuttax', 'statetax', 'sgst')), csamt: num(pick(o, 'cessamount', 'cess')) });
+  const iso = v => { if (typeof v === 'number' && v > 30000) { const d = new Date(Math.round((v - 25569) * 864e5)); return d.toISOString().slice(0, 10); }
+    const m = String(v).match(/(\d{1,2})[-\/. ]([A-Za-z]{3}|\d{1,2})[-\/. ](\d{2,4})/); if (!m) return String(v); const MM = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+    const mo = /\d/.test(m[2]) ? +m[2] : MM.indexOf(m[2].toLowerCase()) + 1, y = m[3].length === 2 ? 2000 + +m[3] : +m[3]; return y + '-' + String(mo).padStart(2, '0') + '-' + String(m[1]).padStart(2, '0'); };
+  const d = { b2b: [], b2cl: [], b2cs: [], exp: [], cdnr: [], cdnur: [], nil: null, hsn: null };
+  const byCtin = {};
+  table('b2b').forEach(o => { const ctin = String(pick(o, 'gstinuinofrecipient', 'gstin')).toUpperCase().trim(), inum = String(pick(o, 'invoicenumber', 'invoiceno')).trim(); if (!ctin || !inum) return;
+    const c = byCtin[ctin] || (byCtin[ctin] = { ctin, inv: [] }); let v = c.inv.find(x => x.inum === inum);
+    if (!v) { v = { inum, idt: iso(pick(o, 'invoicedate')), val: num(pick(o, 'invoicevalue')), rchrg: /^y/i.test(String(pick(o, 'reversecharge'))) ? 'Y' : 'N', inv_typ: String(pick(o, 'invoicetype')).includes('SEZ') ? 'SEWOP' : 'R', itms: [] }; c.inv.push(v); }
+    v.itms.push({ itm_det: det(o) }); });
+  d.b2b = Object.values(byCtin);
+  table('b2cl').forEach(o => { const inum = String(pick(o, 'invoicenumber')).trim(); if (inum) d.b2cl.push({ inv: [{ inum, itms: [{ itm_det: det(o) }] }] }); });
+  table('b2cs').forEach(o => { if (num(pick(o, 'taxablevalue')) || num(pick(o, 'integratedtax')) || num(pick(o, 'centraltax'))) d.b2cs.push(det(o)); });
+  table('exp').forEach(o => { const inum = String(pick(o, 'invoicenumber')).trim(); if (inum) d.exp.push({ inv: [{ inum, itms: [{ itm_det: det(o) }] }] }); });
+  /* month: file name MMYYYY, then the majority invoice month */
+  const fn = file.name, gstin = (fn.toUpperCase().match(/\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]/) || [''])[0];
+  const fm = fn.match(/(?:^|[^0-9])(0[1-9]|1[0-2])(20\d{2})(?:[^0-9]|$)/); let period = fm ? fm[2] + '-' + fm[1] : '';
+  if (!period) { const cnt = {}; d.b2b.forEach(c => c.inv.forEach(v => { const m = String(v.idt).slice(0, 7); if (/^\d{4}-\d{2}$/.test(m)) cnt[m] = (cnt[m] || 0) + 1; })); period = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a])[0] || ''; }
+  if (period) d.fp = period.slice(5) + period.slice(0, 4);
+  if (gstin) d.gstin = gstin;
+  const f = parseR1Json(d); if (!f.gstin && gstin) f.gstin = gstin; if (!f.period && period) f.period = period;
+  return storeReturn('R1', f, fn).replace(/^✓ [^→]+→ /, '') + ' (from Excel)';
+};
+
   window.import2BExcel = async function (file) {
     const X = await loadXlsx(), wb = X.read(await file.arrayBuffer(), { type: 'array' });
     const names = wb.SheetNames.map(n => n.trim().toUpperCase());
@@ -3824,7 +3860,7 @@ function bnxVideos(){ showPage('help'); bnxPaintVideos(); setTimeout(function(){
       [!!c,'Set up the client','Client ID, company name, GSTIN and state code. Each client’s data is kept separately on this device.','<button class="btn btn-gold btn-sm" onclick="showPage(\'dashboard\');setTimeout(wfProfile,50)">Open client profile</button>'],
       [!!(c&&c.tallyCompany&&(has('sales')||has('books'))),'Connect Tally (one time per PC)','Enable TallyPrime’s XML port 9000, run START_TALLY_CONNECTOR on the same PC and keep it open. Then type the exact company name on the Dashboard and press Test connection.','<div class="wl-dl"><a href="START_TALLY_CONNECTOR.bat" download>⬇ START_TALLY_CONNECTOR.bat</a><a href="tally_connector.py" download>⬇ tally_connector.py</a><a href="README.md" target="_blank">📘 Setup notes</a><button class="btn btn-ghost btn-sm" onclick="showPage(\'dashboard\')">Go to Tally capture →</button></div>'],
       [has('sales')||has('books'),'Every month: capture books','Dashboard › Capture month (or whole FY). Or import a purchase / sales register CSV. Turn on Auto every 15 min if Tally is always open.','<button class="btn btn-ghost btn-sm" onclick="showPage(\'dashboard\')">Capture from Tally →</button>'],
-      [has('portal2b')||up,'Every month: add portal data','Upload GSTR-2B JSON. After filing, upload or paste the filed GSTR-1 and GSTR-3B — the month is found automatically.','<button class="btn btn-ghost btn-sm" onclick="if(GST.client)G4.uploadReturns();else showPage(\'dashboard\')">⬆ Upload returns</button> <button class="btn btn-ghost btn-sm" onclick="if(GST.client)G4.pasteReturn();else showPage(\'dashboard\')">📋 Paste text</button>'],
+      [has('portal2b')||up,'Every month: add portal data','Upload GSTR-2B JSON. After filing, upload or paste the filed GSTR-1 and GSTR-3B — the month is found automatically.','<button class="btn btn-gold btn-sm" onclick="if(GST.client)G4.pickFolder();else showPage(\'dashboard\')">📁 Choose GST folder (auto-read)</button> <button class="btn btn-ghost btn-sm" onclick="if(GST.client)G4.uploadReturns();else showPage(\'dashboard\')">⬆ Upload returns</button> <button class="btn btn-ghost btn-sm" onclick="if(GST.client)G4.pasteReturn();else showPage(\'dashboard\')">📋 Paste text</button>'],
       [false,'Every month: reconcile, fix, prepare','Smart match → follow up suppliers → Health check → download GSTR-1 JSON and review the GSTR-3B draft → file on gst.gov.in. Press Save on this device.','<button class="btn btn-ghost btn-sm" onclick="G4.tab=\'smart\';showPage(\'recon\')">Smart match →</button> <button class="btn btn-ghost btn-sm" onclick="showPage(\'annualrpt\')">FY summary →</button>']
     ];
     var el=document.getElementById('startSteps'); if(!el) return;
@@ -3947,16 +3983,19 @@ var BNX_GST_SHEET_DEFAULT='https://docs.google.com/spreadsheets/d/18nD_pQkxRlXdI
     try{ localStorage.setItem('bnx_explicit_logout_at',String(Date.now())); localStorage.removeItem('bnx_sess_backup'); }catch(e){}
     KEYS.concat(['erp_session','erp_token','erpUser','erpToken']).forEach(LS.del); paintUser(); showLogin('',{}); };
   function paintUser(){ var s=session(), n=document.querySelector('.sidebar-footer .sf-name'), r=document.querySelector('.sidebar-footer .sf-role'), a=document.querySelector('.sidebar-footer .sf-avatar');
-    if(n) n.textContent=s?s.name:'Not signed in'; if(r) r.textContent=s?(s.role+' · '+s.cid+(s.trial?' · '+(s.plan==='PAID'?'active':'trial'):'')+' · tap to log out'):'Sign in'; paintTrial();
+    if(n) n.textContent=s?s.name:'Working without login'; if(r) r.textContent=s?(s.role+' · '+s.cid+(s.trial?' · '+(s.plan==='PAID'?'active':'trial'):'')+' · tap to log out'):'Optional: sign in for cloud backup'; paintTrial();
     if(a) a.textContent=s?String(s.name).split(/\s+/).map(function(w){return w[0]||'';}).join('').slice(0,2).toUpperCase():'?';
     var tr=document.querySelector('.topbar-right'), gb=document.getElementById('guestBtns');
-    if(!s&&tr&&!gb){ tr.insertAdjacentHTML('afterbegin','<div class="guest-btns" id="guestBtns"><button class="g-in" onclick="bnxShowLogin()">Sign in</button><button class="g-tr" onclick="bnxShowTrial()">🎁 1-month free trial</button></div>'); }
+    if(!s&&tr&&!gb){ tr.insertAdjacentHTML('afterbegin','<div class="guest-btns" id="guestBtns"><button class="g-in" onclick="bnxShowLogin()">Sign in</button><button class="g-tr" onclick="bnxShowTrial()">☁ Cloud backup · free 1 month</button></div>'); }
     if(s&&gb) gb.remove(); var lo=document.getElementById('gstLogoutBtn'); if(s&&tr&&!lo){ tr.insertAdjacentHTML('afterbegin','<button id="gstLogoutBtn" class="btn" style="display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:8px;border:1px solid rgba(0,0,0,.15);background:#fff;font:600 12px DM Sans,sans-serif;cursor:pointer" onclick="bnxGstLogout()" title="Log out of Balaji NextGen">⏻ Log out</button>'); } if(!s&&lo) lo.remove(); paintLocks(); }
   window.bnxShowLogin=function(){ showLogin('',{}); };
   window.bnxShowTrial=function(gate){ showLogin('',{tab:'up',gate:gate||''}); };
   /* ── free tools without login; the rest opens with sign-in or the 1-month free trial ── */
   var LOCKED_PAGES={gstr9:'GSTR-9 annual return',gstr9c:'GSTR-9C reconciliation',hsn:'HSN summary',itcmap:'ITC mapping'};
-  function guest(){ return !session(); }
+  /* OPEN ACCESS: every tool works without login. Sign-in / trial is only for cloud backup, other PCs and team users.
+     Set to false to bring back the sign-in gates (downloads, GSTR-9/9C, HSN, ITC mapping, folder, auto Tally). */
+  window.BNX_OPEN_ACCESS=true;
+  function guest(){ return window.BNX_OPEN_ACCESS===false && !session(); }
   function gate(what,then){ window.__bnxAfterLogin=then||null; showLogin('',{tab:'up',gate:'🔒 <b>'+what+'</b> is part of the full GST workspace. Start your <b>free 1-month trial</b> (no card) — or sign in if you already have an account.'}); }
   window.bnxGate=gate;
   function paintLocks(){ var g=guest(); document.querySelectorAll('.sidebar .nav-item').forEach(function(n){ var m=(n.getAttribute('onclick')||'').match(/showPage\('([a-z0-9]+)'\)/), t=n.querySelector('.lock-tag');
@@ -4445,7 +4484,7 @@ function zip(files){
   var e=new DataView(new ArrayBuffer(22));e.setUint32(0,0x06054b50,true);e.setUint16(8,files.length,true);e.setUint16(10,files.length,true);e.setUint32(12,cs,true);e.setUint32(16,off,true);
   return new Blob(parts.concat(cen,[e.buffer]),{type:'application/zip'});
 }
-function signedIn(){try{var ls=function(k){return localStorage.getItem(k)};if(ls('ERP_SESSION')&&ls('ERP_USER'))return true;var o=JSON.parse(ls('BNX_GST_TRIAL')||'null');return !!(o&&o.token&&o.user)}catch(e){return false}}
+function signedIn(){if(window.BNX_OPEN_ACCESS!==false)return true;try{var ls=function(k){return localStorage.getItem(k)};if(ls('ERP_SESSION')&&ls('ERP_USER'))return true;var o=JSON.parse(ls('BNX_GST_TRIAL')||'null');return !!(o&&o.token&&o.user)}catch(e){return false}}
 function needLogin(what,again){if(signedIn())return false;if(window.bnxGate)window.bnxGate(what,again);else alert('Please sign in or start the free trial to download files.');return true}
 function rd(){S.msg='';}
 function saveBlob(blob,name){var u=URL.createObjectURL(blob),a=document.createElement('a');a.href=u;a.download=name;document.body.appendChild(a);a.click();setTimeout(function(){a.remove();URL.revokeObjectURL(u)},1500)}
@@ -5496,7 +5535,7 @@ if(document.readyState==='loading') document.addEventListener('DOMContentLoaded'
 <script id="bnx-upd-js">
 (function(){
   'use strict';
-  var URL_='gst-updates.json', CK='bnx_gst_upd_cache', SEED={"version": 1, "updatedAt": "2026-12-20", "rules": [{"from": "2017-07-01", "gstr1Due": 11, "gstr3bDue": 20, "note": "Standard monthly due days"}], "notices": [{"id": "welcome-2026-12-20", "date": "2026-12-20", "effective": "2026-12-20", "severity": "info", "category": "Welcome", "audience": ["ALL"], "title": "GST Updates are now live in your workspace", "summary": "Every GST Council decision, CBIC notification, due-date change and portal update will appear here, one by one. Important items stay until you mark them as read. Always confirm the final rule on gst.gov.in.", "link": "https://www.gst.gov.in/newsandupdates"}]};
+  var URL_='gst-updates.json', AUTO_URL='' /* paste your gst-auto-capture web-app URL (ends /exec) here */, CK='bnx_gst_upd_cache', SEED={"version": 1, "updatedAt": "2026-12-20", "rules": [{"from": "2017-07-01", "gstr1Due": 11, "gstr3bDue": 20, "note": "Standard monthly due days"}], "notices": [{"id": "welcome-2026-12-20", "date": "2026-12-20", "effective": "2026-12-20", "severity": "info", "category": "Welcome", "audience": ["ALL"], "title": "GST Updates are now live in your workspace", "summary": "Every GST Council decision, CBIC notification, due-date change and portal update will appear here, one by one. Important items stay until you mark them as read. Always confirm the final rule on gst.gov.in.", "link": "https://www.gst.gov.in/newsandupdates"}]};
   var feed=SEED, filter='all', queue=[], qi=0;
   function $(i){return document.getElementById(i);}
   function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
@@ -5532,7 +5571,7 @@ if(document.readyState==='loading') document.addEventListener('DOMContentLoaded'
   }
   function card(n,r){
     var u=safeUrl(n.link), isR=!!r[n.id];
-    return '<div class="bnx-un '+esc(n.severity||'info')+(isR?' read':'')+'"><div class="m"><span class="bnx-tag '+esc(n.severity||'info')+'">'+esc((n.severity||'info').toUpperCase())+'</span><span>'+esc(n.category||'')+'</span><span>'+esc(n.date)+'</span>'+(n.effective?'<span>Effective '+esc(n.effective)+'</span>':'')+'</div>'+
+    return '<div class="bnx-un '+esc(n.severity||'info')+(isR?' read':'')+'"><div class="m"><span class="bnx-tag '+esc(n.severity||'info')+'">'+esc((n.severity||'info').toUpperCase())+'</span><span>'+esc(n.category||'')+'</span><span>'+esc(n.date)+'</span>'+(n.auto?'<span class="bnx-tag">AUTO-CAPTURED \u00B7 verify on official site</span>':'')+(n.effective?'<span>Effective '+esc(n.effective)+'</span>':'')+'</div>'+
       '<h4>'+esc(n.title)+'</h4><p>'+esc(n.summary)+'</p>'+(n.action?'<p><b>What to do:</b> '+esc(n.action)+'</p>':'')+
       '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">'+(u?'<a href="'+esc(u)+'" target="_blank" rel="noopener">Official source \u2197</a>':'')+(isR?'':'<button type="button" data-r="'+esc(n.id)+'">Mark read</button>')+'</div></div>';
   }
@@ -5553,7 +5592,7 @@ if(document.readyState==='loading') document.addEventListener('DOMContentLoaded'
     var box=$('bnxUpdBox'), n=queue[qi];
     if(!n){ $('bnxUpdPop').classList.remove('on'); return; }
     var u=safeUrl(n.link);
-    box.innerHTML='<div class="cnt">Update '+(qi+1)+' of '+queue.length+'</div><div class="m"><span class="bnx-tag '+esc(n.severity||'info')+'">'+esc((n.severity||'info').toUpperCase())+'</span> <span style="font-size:12px;color:#777">'+esc(n.category||'')+' \u00B7 '+esc(n.date)+(n.effective?' \u00B7 effective '+esc(n.effective):'')+'</span></div>'+
+    box.innerHTML='<div class="cnt">Update '+(qi+1)+' of '+queue.length+'</div><div class="m"><span class="bnx-tag '+esc(n.severity||'info')+'">'+esc((n.severity||'info').toUpperCase())+'</span> <span style="font-size:12px;color:#777">'+esc(n.category||'')+' \u00B7 '+esc(n.date)+(n.effective?' \u00B7 effective '+esc(n.effective):'')+'</span>'+(n.auto?' <span class="bnx-tag">AUTO-CAPTURED \u00B7 verify</span>':'')+'</div>'+
       '<h3>'+esc(n.title)+'</h3><p style="line-height:1.55">'+esc(n.summary)+'</p>'+(n.action?'<p><b>What to do:</b> '+esc(n.action)+'</p>':'')+
       (u?'<p><a href="'+esc(u)+'" target="_blank" rel="noopener">Read official source \u2197</a></p>':'')+
       '<div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap"><button type="button" class="pri" id="bnxUpdOk">'+(qi===queue.length-1?'Got it':'Got it, next')+'</button>'+
@@ -5572,11 +5611,19 @@ if(document.readyState==='loading') document.addEventListener('DOMContentLoaded'
   }
 
   /* ---- load feed: server first, then cache, then built-in ---- */
+  function merge(a,b){
+    var seen={}, notices=[]; (a.notices||[]).concat(b.notices||[]).forEach(function(n){ if(n&&n.id&&!seen[n.id]){ seen[n.id]=1; notices.push(n); } });
+    return {version:1,updatedAt:String(b.updatedAt||'')>String(a.updatedAt||'')?b.updatedAt:a.updatedAt,rules:(a.rules||[]).concat(b.rules||[]),notices:notices};
+  }
   function accept(f){ if(f&&Array.isArray(f.notices)){ feed=f; try{ localStorage.setItem(CK,JSON.stringify(f)); }catch(e){} return true; } return false; }
+  function getJson(u){ return fetch(u+(u.indexOf('?')<0?'?':'&')+'t='+Date.now(),{cache:'no-store'}).then(function(r){ return r.ok?r.json():null; }).catch(function(){ return null; }); }
   function load(){
     try{ var c=JSON.parse(localStorage.getItem(CK)||'null'); if(c) accept(c); }catch(e){}
     applyRules(); badge();
-    return fetch(URL_+'?t='+Date.now(),{cache:'no-store'}).then(function(r){ return r.ok?r.json():null; }).then(function(f){ if(accept(f)){ applyRules(); badge(); } }).catch(function(){});
+    return Promise.all([getJson(URL_), AUTO_URL?getJson(AUTO_URL):Promise.resolve(null)]).then(function(r){
+      var man=r[0]&&Array.isArray(r[0].notices)?r[0]:null, auto=r[1]&&Array.isArray(r[1].notices)?r[1]:null;
+      if(man||auto){ accept(merge(man||{notices:[],rules:[]},auto||{notices:[],rules:[]})); applyRules(); badge(); }
+    });
   }
   function init(){
     var bell=document.querySelector('.t-btn[data-tip="Notifications"]');
@@ -5587,6 +5634,51 @@ if(document.readyState==='loading') document.addEventListener('DOMContentLoaded'
     load().then(function(){ setTimeout(popup,3500); });
     setInterval(function(){ load().then(function(){ if(unread().length&&!$('bnxUpdPop').classList.contains('on')) badge(); }); },6*3600*1000);
     document.addEventListener('visibilitychange',function(){ if(document.visibilityState==='visible') load(); });
+  }
+  if(document.readyState==='complete') init(); else addEventListener('load',init);
+})();
+</script>
+
+<script id="bnx-foldercard-js">
+(function(){
+  'use strict';
+  function $(i){return document.getElementById(i);}
+  function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+  function stats(){
+    var o={b2:0,r1:0,r3:0,bad:[],skipped:0}, f=(window.GST&&GST.importedFiles)||{};
+    Object.keys(f).forEach(function(k){ var x=f[k]; if(!x) return;
+      if(x.skip){ o.skipped++; return; }
+      if(x.ok){ if(/GSTR-2B/i.test(x.msg)) o.b2++; else if(/GSTR-1/i.test(x.msg)) o.r1++; else if(/GSTR-3B/i.test(x.msg)) o.r3++; }
+      else o.bad.push({n:x.name||k.split('|')[0],m:x.msg||''}); });
+    return o;
+  }
+  function html(){
+    var G=window.G4||{}, s=stats(), st=G.dirState, ok=st==='ok', need=st==='need';
+    var head=ok?'<span style="color:#15803d;font-weight:700">\u25CF Watching: '+esc(G.dir&&G.dir.name)+'</span>':need?'<span style="color:#b45309;font-weight:700">\u25CF Folder needs permission</span>':'<span style="color:#b91c1c;font-weight:700">\u25CF No folder connected</span>';
+    var btns=ok?'<button class="btn btn-ghost btn-sm" onclick="G4.scan(true)">\uD83D\uDD04 Scan now</button> <button class="btn btn-ghost btn-sm" onclick="G4.pickFolder()">Change folder</button>'
+      :need?'<button class="btn btn-gold btn-sm" onclick="G4.reconnect()">\uD83D\uDD13 Reconnect folder (1 click)</button>'
+      :(G.fsOk===false?'<button class="btn btn-gold btn-sm" onclick="G4.pickFolder()">\uD83D\uDCC1 Read a folder once</button>':'<button class="btn btn-gold btn-sm" onclick="G4.pickFolder()">\uD83D\uDCC1 Choose GST folder</button>');
+    var last=G.lastScan?'Last checked '+G.lastScan.toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'}):'';
+    var bad=s.bad.slice(0,4).map(function(b){ return '<li><b>'+esc(b.n)+'</b>: '+esc(b.m)+'</li>'; }).join('');
+    return '<div id="bnxFolderCard" style="margin:10px 0;padding:14px 16px;border:1px solid #e3d3b6;border-radius:12px;background:#fffaf0">'+
+      '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><b style="font-size:15px">\uD83D\uDCC1 Folder auto-capture</b>'+head+'<span style="flex:1"></span>'+btns+'</div>'+
+      '<div style="margin-top:8px;font-size:13px;color:#444">Save GSTR-2B (Excel or JSON), GSTR-1 (Excel, JSON, ZIP or PDF) and GSTR-3B (PDF or JSON) in the folder. New files are read automatically, the month is detected from the file, and unrelated files are ignored.</div>'+
+      '<div style="margin-top:8px;display:flex;gap:16px;flex-wrap:wrap;font-size:13px"><span>GSTR-2B read: <b>'+s.b2+'</b></span><span>GSTR-1 read: <b>'+s.r1+'</b></span><span>GSTR-3B read: <b>'+s.r3+'</b></span>'+(last?'<span style="color:#777">'+last+'</span>':'')+'</div>'+
+      (bad?'<div style="margin-top:8px;font-size:12px;color:#b91c1c"><b>Could not read:</b><ul style="margin:4px 0 0 18px">'+bad+'</ul></div>':'')+
+      (!ok&&!need&&G.fsOk===false?'<div style="margin-top:8px;font-size:12px;color:#b45309">This browser cannot watch a folder. Use Chrome or Edge for automatic reading.</div>':'')+'</div>';
+  }
+  function paint(){
+    try{
+      var pg=$('pg-dashboard'); if(!pg||!window.GST||!GST.client||GST.page!=='dashboard'||pg.classList.contains('bnx-fr-hide')) return;
+      var old=$('bnxFolderCard'), n=html();
+      if(old){ if(old.__h===n) return; old.remove(); }
+      var anchor=pg.querySelector('.wf-steps')||pg.querySelector('h2'); if(!anchor) return;
+      anchor.insertAdjacentHTML('beforebegin',n); var el=$('bnxFolderCard'); if(el) el.__h=n;
+    }catch(e){ console.warn('[foldercard]',e); }
+  }
+  function init(){
+    var prev=window.drawGST; if(typeof prev==='function'){ window.drawGST=drawGST=function(){ var r=prev.apply(this,arguments); paint(); return r; }; }
+    setInterval(paint,2000); paint();
   }
   if(document.readyState==='complete') init(); else addEventListener('load',init);
 })();
