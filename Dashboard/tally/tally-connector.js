@@ -4,7 +4,8 @@
 // PHONE ACCESS (optional, off until you turn it on from the page: "Use on phone"):
 //   * The same page is also served on the local network at http://<PC address>:7071/
 //   * Every request that reads Tally needs the 6-digit PIN (saved in mobile.json next to this file).
-//   * Phone access is VIEW-ONLY: only Tally "Export" requests are relayed. Posting / importing is refused.
+//   * The phone can use everything (reports, ledgers, import / posting). Posting from the phone can be switched off from the PC page ("Use on phone"),
+//     and then only Tally "Export" (view) requests are relayed.
 //   * Only devices on your own network (private addresses) are accepted, never the internet.
 const http = require('http'), net = require('net'), cp = require('child_process'), fs = require('fs'), path = require('path'), os = require('os'), crypto = require('crypto');
 const PORT = +(process.env.CONNECTOR_PORT || 7070), MPORT = +(process.env.MOBILE_PORT || 7071);
@@ -57,11 +58,11 @@ const send = (res, code, type, body) => { res.writeHead(code, { 'Content-Type': 
 
 /* ---- phone access settings ---- */
 const CFG = path.join(__dirname, 'mobile.json');
-let mob = { on: false, pin: '' };
+let mob = { on: false, pin: '', post: true };
 try { mob = Object.assign(mob, JSON.parse(fs.readFileSync(CFG, 'utf8'))); } catch (e) {}
 const newPin = () => String(crypto.randomInt(0, 1000000)).padStart(6, '0');
 if (!/^\d{6}$/.test(String(mob.pin || ''))) mob.pin = newPin();
-const saveMob = () => { try { fs.writeFileSync(CFG, JSON.stringify({ on: !!mob.on, pin: mob.pin })); } catch (e) {} };
+const saveMob = () => { try { fs.writeFileSync(CFG, JSON.stringify({ on: !!mob.on, pin: mob.pin, post: !!mob.post })); } catch (e) {} };
 const lanIPs = () => Object.values(os.networkInterfaces()).flat().filter(i => i && i.family === 'IPv4' && !i.internal).map(i => i.address);
 const isPrivate = a => { a = String(a || '').replace(/^::ffff:/, ''); return a === '::1' || /^127\./.test(a) || /^10\./.test(a) || /^192\.168\./.test(a) || /^172\.(1[6-9]|2\d|3[01])\./.test(a) || /^169\.254\./.test(a) || /^f[cd][0-9a-f]{2}:/i.test(a) || /^fe80:/i.test(a); };
 const isLoop = a => { a = String(a || '').replace(/^::ffff:/, ''); return a === '::1' || /^127\./.test(a); };
@@ -76,8 +77,8 @@ function relay(req, res, mobile) {
   const chunks = []; req.on('data', c => { chunks.push(c); if (Buffer.concat(chunks).length > 8e6) req.destroy(); });
   req.on('end', async () => {
     const body = Buffer.concat(chunks), p = await findTally();
-    if (mobile) { const x = body.toString('utf8');
-      if (!/<TALLYREQUEST>\s*Export\s*<\/TALLYREQUEST>/i.test(x) || /<TALLYREQUEST>\s*Import/i.test(x)) return send(res, 403, 'text/plain', 'Phone access is view-only. Posting or changing entries in Tally is only allowed from the computer.'); }
+    if (mobile && !mob.post) { const x = body.toString('utf8');
+      if (!/<TALLYREQUEST>\s*Export\s*<\/TALLYREQUEST>/i.test(x) || /<TALLYREQUEST>\s*Import/i.test(x)) return send(res, 403, 'text/plain', 'Phone access is view-only. Posting from the phone is switched off: on the computer open Use on phone and turn on "Phone can post entries".'); }
     if (!p) return send(res, 502, 'text/plain', 'Tally is not listening on any usual port. In Tally: F1 Help > Settings > Connectivity > Client/Server configuration > act as Both (or Server), port 9000. Then restart Tally and open the company.');
     const t = http.request({ host: (good && good.host) || '127.0.0.1', port: p, method: 'POST', path: '/', headers: { 'Content-Type': 'text/xml; charset=utf-8', 'Content-Length': body.length } }, r => {
       const out = []; r.on('data', c => out.push(c)); r.on('end', () => send(res, 200, 'text/plain; charset=utf-8', Buffer.concat(out))); });
@@ -103,10 +104,11 @@ const mainHandler = async (req, res) => {
   /* phone access controls: only from this PC itself */
   if (url.startsWith('/mobile/')) {
     if (!isLoop(req.socket.remoteAddress) || (org && !HOSTS.some(h => org === 'http://' + h))) return send(res, 403, 'text/plain', 'Forbidden');   /* phone settings: local page only */
-    if (url === '/mobile/info') return send(res, 200, 'application/json', JSON.stringify({ on: !!mobServer, pin: mob.pin, port: MPORT, urls: lanIPs().map(i => 'http://' + i + ':' + MPORT) }));
+    if (url === '/mobile/info') return send(res, 200, 'application/json', JSON.stringify({ on: !!mobServer, pin: mob.pin, post: !!mob.post, port: MPORT, urls: lanIPs().map(i => 'http://' + i + ':' + MPORT) }));
     if (req.method !== 'POST') return send(res, 405, 'text/plain', 'POST only');
     if (url === '/mobile/on') { mob.on = true; saveMob(); return mobStart(err => send(res, err ? 500 : 200, 'application/json', JSON.stringify({ ok: !err, error: err ? err.message : '' }))); }
     if (url === '/mobile/off') { mob.on = false; saveMob(); mobStop(); return send(res, 200, 'application/json', '{"ok":true}'); }
+    if (url === '/mobile/post-on' || url === '/mobile/post-off') { mob.post = url === '/mobile/post-on'; saveMob(); return send(res, 200, 'application/json', JSON.stringify({ ok: true, post: mob.post })); }
     if (url === '/mobile/pin') { mob.pin = newPin(); saveMob(); return send(res, 200, 'application/json', JSON.stringify({ ok: true, pin: mob.pin })); }
   }
   if (req.method === 'GET' && (url === '/' || url === '/tally-sync-pro.html')) return servePage(res);
@@ -119,7 +121,7 @@ if (require.main === module && !process.argv.includes('--diagnose')) {
   try { http.createServer(mainHandler).listen(PORT, '::1').on('error', () => {}); } catch (e) {}
 }
 
-/* ---- the phone server (network, PIN, view-only) ---- */
+/* ---- the phone server (network, PIN; posting allowed unless switched off) ---- */
 let mobServer = null;
 function mobHandler(req, res) {
   const host = String(req.headers.host || '').toLowerCase();
@@ -133,7 +135,7 @@ function mobHandler(req, res) {
     const k = pinOk(req);
     if (k === 'locked') return send(res, 429, 'text/plain', 'Too many wrong PINs. Wait one minute and try again.');
     if (k !== 'ok') return send(res, 401, 'text/plain', 'PIN needed');
-    if (url === '/status') return findTally().then(p => send(res, 200, 'application/json', JSON.stringify({ connector: true, tally: !!p, port: p, mobile: true, viewOnly: true })));
+    if (url === '/status') return findTally().then(p => send(res, 200, 'application/json', JSON.stringify({ connector: true, tally: !!p, port: p, mobile: true, viewOnly: !mob.post })));
     return relay(req, res, true);
   }
   send(res, 404, 'text/plain', 'not found');
@@ -142,7 +144,7 @@ function mobStart(cb) {
   if (mobServer) return cb && cb(null);
   const s = http.createServer(mobHandler);
   s.once('error', e => { mobServer = null; console.log('Phone access could not start: ' + (e.code === 'EADDRINUSE' ? 'port ' + MPORT + ' is already in use' : e.message)); cb && cb(e); });
-  s.listen(MPORT, '0.0.0.0', () => { mobServer = s; console.log('Phone access is ON (view-only, PIN ' + mob.pin + '): ' + (lanIPs().map(i => 'http://' + i + ':' + MPORT).join('  ') || 'no network found')); cb && cb(null); });
+  s.listen(MPORT, '0.0.0.0', () => { mobServer = s; console.log('Phone access is ON (' + (mob.post ? 'full access' : 'view-only') + ', PIN ' + mob.pin + '): ' + (lanIPs().map(i => 'http://' + i + ':' + MPORT).join('  ') || 'no network found')); cb && cb(null); });
 }
 function mobStop() { if (!mobServer) return; try { mobServer.close(); if (mobServer.closeAllConnections) mobServer.closeAllConnections(); } catch (e) {} mobServer = null; console.log('Phone access is OFF'); }
 if (mob.on && require.main === module && !process.argv.includes('--diagnose')) mobStart();

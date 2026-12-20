@@ -34,7 +34,9 @@ Quick post (sidebar, or Home tile): fill a simple sheet, upload it, the app make
   Messages are in plain words. "Show technical details" at the bottom keeps Tally's exact reply.
 Ledgers: view by Tally group, statement for any ledger, Excel for a ledger, a group, or everything.
 Use on phone: Sidebar > Use on phone > Turn on. Phone and computer on the same Wi-Fi. Open the address shown, enter the PIN once.
-  The phone can view reports, ledgers and statements only. It cannot post. Windows may ask once to allow Node.js on Private networks.
+  The phone can use everything: reports, ledgers, statements, Quick post and posting to Tally (Dec 2026 update).
+  To make the phone view-only again, untick "Phone can post entries" in Use on phone (on the computer).
+  Keep the computer on with Tally open. Windows may ask once to allow Node.js on Private networks.
 
 PURCHASE: DIFFERENCE AND GST (restaurant input credit)
   Optional columns: Difference (round off), CGST, SGST, IGST. Bill is the total payable; GST is inside Bill.
