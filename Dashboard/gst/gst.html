@@ -1145,7 +1145,7 @@ function vchXML(company, from, to, kind) {
 }
 function ledXML(company) {
   return '<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>BNXGSTLED</ID></HEADER><BODY><DESC><STATICVARIABLES><SVCURRENTCOMPANY>' + X(company) + '</SVCURRENTCOMPANY><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES>'
-    + '<TDL><TDLMESSAGE><COLLECTION NAME="BNXGSTLED" ISMODIFY="No"><TYPE>Ledger</TYPE><FETCH>NAME,PARENT,PARTYGSTIN,GSTIN,LEDSTATENAME,STATENAME,GSTREGISTRATIONTYPE,LEDGSTREGDETAILS.LIST,ADDRESS.LIST,LEDMAILINGDETAILS.LIST,PINCODE,INCOMETAXNUMBER,MAILINGNAME,LEDGERMOBILE,EMAIL</FETCH></COLLECTION></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>';
+    + '<TDL><TDLMESSAGE><COLLECTION NAME="BNXGSTLED" ISMODIFY="No"><TYPE>Ledger</TYPE><FETCH>NAME,PARENT,GSTDUTYHEAD,TAXTYPE,GSTDETAILS.LIST,PARTYGSTIN,GSTIN,LEDSTATENAME,STATENAME,GSTREGISTRATIONTYPE,LEDGSTREGDETAILS.LIST,ADDRESS.LIST,LEDMAILINGDETAILS.LIST,PINCODE,INCOMETAXNUMBER,MAILINGNAME,LEDGERMOBILE,EMAIL</FETCH></COLLECTION></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>';
 }
 const kids = (el, tag) => Array.from(el.children).filter(c => c.tagName === tag);
 /* FIX 2026-12-20: TallyPrime returns every ledger / inventory line under BOTH tag names (ALL…LIST and …LIST). Adding both doubled
@@ -1156,11 +1156,13 @@ const amt = s => { const m = String(s || '').replace(/,/g, '').match(/-?\d+(\.\d
 const isoDate = s => { s = String(s || '').trim(); if (/^\d{8}$/.test(s)) return s.slice(0, 4) + '-' + s.slice(4, 6) + '-' + s.slice(6); try { return normalizeImportDate(s); } catch (e) { return ''; } };
 const GSTIN_RE = /\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b/;
 function ledClass(name) {
+  const dh = String(((typeof GST !== 'undefined' && GST.ledgerDuty) || {})[name] || '').toUpperCase();   /* what Tally itself says this ledger is */
+  if (dh) { if (/CESS/.test(dh)) return 'cess'; if (/INTEGRATED/.test(dh)) return 'igst'; if (/CENTRAL/.test(dh)) return 'cgst'; if (/STATE|UNION|UT/.test(dh)) return 'sgst'; }
   const n = String(name || '').toUpperCase();
   if (/\bCESS\b/.test(n)) return 'cess';
-  if (/IGST|INTEGRATED/.test(n)) return 'igst';
-  if (/CGST|CENTRAL TAX|C\.G\.S\.T/.test(n)) return 'cgst';
-  if (/SGST|UTGST|STATE TAX|S\.G\.S\.T/.test(n)) return 'sgst';
+  if (/IGST|\bI\.?\s?GST\b|INTEGRATED/.test(n)) return 'igst';
+  if (/CGST|\bC\.?\s?GST\b|(CENTRAL\s*(TAX|GST)|(TAX|GST)\s*CENTRAL)|C\.G\.S\.T/.test(n)) return 'cgst';
+  if (/SGST|UTGST|\bS\.?\s?GST\b|(STATE\s*(TAX|GST)|(TAX|GST)\s*STATE)|S\.G\.S\.T/.test(n)) return 'sgst';
   if (/ROUND/.test(n)) return 'roundOff';
   if (/\bTDS\b|\bTCS\b/.test(n)) return 'tdstcs';
   return 'base';
@@ -1170,19 +1172,21 @@ function mapClass(name, kind) {   /* client ledger mapping (purchase ledgers set
   if (m) for (const k of ['cgst', 'sgst', 'igst', 'cess', 'roundOff', 'base']) if ((m[k] || []).some(x => x.toUpperCase() === String(name).toUpperCase())) return k;
   return ledClass(name);
 }
-function parseVouchers(doc, kind, parties, period) {
+function parseVouchers(doc, kind, parties, period, lenient) {
   const out = [], issues = [];
   Array.from(doc.getElementsByTagName('VOUCHER')).forEach(v => {
     const vno = txt(v, 'VOUCHERNUMBER'), party = txt(v, 'PARTYLEDGERNAME') || txt(v, 'PARTYNAME');
     let date = isoDate(txt(v, 'DATE')); const refDate = isoDate(txt(v, 'REFERENCEDATE')), ref = txt(v, 'REFERENCE');
     if (/yes/i.test(txt(v, 'ISCANCELLED')) || /yes/i.test(txt(v, 'ISOPTIONAL'))) return;
     if (period && date.slice(0, 7) !== period) return;
-    const docNo = (kind === 'PURCHASE' || kind === 'DN') && ref ? ref : vno, docDate = (kind === 'PURCHASE' || kind === 'DN') && refDate ? refDate : date;
+    let docNo = (kind === 'PURCHASE' || kind === 'DN') && ref ? ref : vno; const docDate = (kind === 'PURCHASE' || kind === 'DN') && refDate ? refDate : date;
     const t = { taxable: 0, cgst: 0, sgst: 0, igst: 0, cess: 0, roundOff: 0, tdstcs: 0 }, items = [], P = {};
-    const les = kidsAny(v, ['ALLLEDGERENTRIES.LIST', 'LEDGERENTRIES.LIST']).map(le => ({ name: txt(le, 'LEDGERNAME'), a: amt(txt(le, 'AMOUNT')), isParty: /yes/i.test(txt(le, 'ISPARTYLEDGER')) })).filter(x => x.name && x.a);
+    const les = kidsAny(v, ['ALLLEDGERENTRIES.LIST', 'LEDGERENTRIES.LIST']).map(le => ({ name: txt(le, 'LEDGERNAME'), a: amt(txt(le, 'AMOUNT')), isParty: /yes/i.test(txt(le, 'ISPARTYLEDGER')), bill: kids(le, 'BILLALLOCATIONS.LIST').map(b => txt(b, 'NAME')).filter(Boolean)[0] || '' })).filter(x => x.name && x.a);
+    if (lenient && !les.some(x => { const c = mapClass(x.name, kind); return c === 'cgst' || c === 'sgst' || c === 'igst' || c === 'cess' || (G4.purSet && G4.purSet.has(x.name)); })) return;   /* a Journal / Payment with no GST ledger and no purchase ledger is not a purchase: skip quietly */
     let pe = les.find(x => x.name === party) || les.find(x => x.isParty);
     if (!pe && G4.purLedgerMode && (kind === 'PURCHASE' || kind === 'DN')) { const cr = G4.creditorSet || new Set(); pe = les.find(x => cr.has(x.name)) || les.filter(x => x.a > 0 && mapClass(x.name, kind) === 'base' && !(G4.purSet && G4.purSet.has(x.name))).sort((a, b) => b.a - a.a)[0]; }
-    if (!pe) { issues.push({ invoice: vno, error: 'Party ledger line not found' }); return; }
+    if (!pe) { if (!lenient) issues.push({ invoice: vno, error: 'Party ledger line not found' }); return; }   /* Journal with GST but no supplier (ITC reversal, own entry): not a supplier invoice */
+    if ((kind === 'PURCHASE' || kind === 'DN') && !ref && pe.bill) docNo = pe.bill;   /* supplier bill no. from the bill-wise reference when Reference is empty */
     const sg = pe.a < 0 ? 1 : -1, total = Math.abs(pe.a);   /* every other line counts with the opposite sign of the party line (discounts come out negative) */
     kidsAny(v, ['ALLINVENTORYENTRIES.LIST', 'INVENTORYENTRIES.LIST']).forEach(ie => { const a = sg * amt(txt(ie, 'AMOUNT')); if (!a) return; t.taxable += a; { const al = kidsAny(ie, ['ACCOUNTINGALLOCATIONS.LIST', 'BATCHALLOCATIONS.LIST']).map(x => txt(x, 'LEDGERNAME')).filter(Boolean)[0] || '(stock items)'; P[al] = (P[al] || 0) + a; } items.push({ name: txt(ie, 'STOCKITEMNAME'), qty: amt(txt(ie, 'BILLEDQTY')), unit: (txt(ie, 'BILLEDQTY').match(/[A-Za-z]+\s*$/) || [''])[0].trim(), amount: a }); });
     const baseLed = [], rP = { cgst: 0, sgst: 0, igst: 0, cess: 0 }, rN = { cgst: 0, sgst: 0, igst: 0, cess: 0 };
@@ -1213,9 +1217,10 @@ async function tallyParties(company) {
   const d = await tallyRelay(ledXML(company)), map = {};
   Array.from(d.getElementsByTagName('LEDGER')).forEach(l => {
     const name = l.getAttribute('NAME') || txt(l, 'NAME'); if (!name) return;
-    const g = (l.textContent.toUpperCase().match(GSTIN_RE) || [''])[0];
+    const g = (['PARTYGSTIN', 'GSTIN', 'GSTREGISTRATIONNUMBER'].map(t => Array.from(l.getElementsByTagName(t)).map(x => x.textContent.trim().toUpperCase()).find(x => GSTIN_RE.test(x))).find(Boolean) || '').match(GSTIN_RE)?.[0] || (l.textContent.toUpperCase().match(GSTIN_RE) || [''])[0];
     const md = l.getElementsByTagName('LEDMAILINGDETAILS.LIST')[0] || l, adr = Array.from(md.getElementsByTagName('ADDRESS')).map(a => a.textContent.trim()).filter(Boolean).join(', ');
     map[name] = { gstin: g, state: txt(l, 'LEDSTATENAME') || txt(md, 'STATE') || txt(l, 'STATENAME'), parent: txt(l, 'PARENT'), address: adr, pincode: txt(md, 'PINCODE') || txt(l, 'PINCODE'), pan: txt(l, 'INCOMETAXNUMBER'), mailing: txt(md, 'MAILINGNAME') || txt(l, 'MAILINGNAME') }; if (txt(l, 'PARENT')) { GST.ledgerParent = GST.ledgerParent || {}; GST.ledgerParent[name] = txt(l, 'PARENT'); }
+    { const dh = Array.from(l.getElementsByTagName('GSTDUTYHEAD')).map(x => x.textContent.trim()).filter(Boolean)[0] || txt(l, 'TAXTYPE') || ''; if (dh) { GST.ledgerDuty = GST.ledgerDuty || {}; GST.ledgerDuty[name] = dh; } }
   });
   G4.tallyPartyInfo = map; return map;
 }
@@ -1235,15 +1240,15 @@ async function purByLedger(company, from, to, p, parties, res, say) {
     Object.keys(par).forEach(l => { if (underGroup(groups, par[l], 'Purchase Accounts')) purSet.add(l); if (underGroup(groups, par[l], 'Sundry Creditors')) crSet.add(l); });
     ((GST.client.purchaseLedgers || {}).base || []).forEach(l => purSet.add(l));
     G4.purSet = purSet; G4.creditorSet = crSet;
-    const d2 = await tallyRelay(vchXML(company, from, to, 'PURLED')), r2v = parseVouchers(d2, 'PURCHASE', parties, p);
+    const d2 = await tallyRelay(vchXML(company, from, to, 'PURLED')), r2v = parseVouchers(d2, 'PURCHASE', parties, p, true);
     try { const rv = G4.captureRev && G4.captureRev(d2, p); if (rv && rv.list.length) say(p + ' · ITC reversed in Tally: ' + inr(rv.iamt + rv.camt + rv.samt + rv.csamt) + ' in ' + rv.list.length + ' journal(s) — used in GSTR-3B 4B'); } catch (e) {}
-    const have = new Set(res.rows.map(r => r.tallyId).filter(Boolean)), hit = r => r.items.some(i => (i.ledgers || []).some(l => purSet.has(l)));
+    const have = new Set(res.rows.map(r => r.tallyId).filter(Boolean)), hit = r => r.items.some(i => (i.ledgers || []).some(l => purSet.has(l)) || i.cgst || i.sgst || i.igst || i.cess);   /* purchase ledger, OR any GST ledger entry (expense booked by Journal) */
     const extra = r2v.rows.filter(r => !have.has(r.tallyId) && hit(r));
-    extra.forEach(r => { r.viaLedger = true; res.rows.push(r); res.issues.push({ invoice: r.invoiceNo, error: 'Booked as ' + (r.tallyType || 'Journal / Payment') + ' on a purchase ledger — included; better enter it as a Purchase voucher in Tally', warn: true }); });
+    extra.forEach(r => { r.viaLedger = true; res.rows.push(r); res.issues.push({ invoice: r.invoiceNo, error: 'Captured from a ' + (r.tallyType || 'Journal / Payment') + ' voucher (GST ledgers read) — included in the purchase register and reconciliation', warn: true }); });
     /* Tally set-up checks */
     const supNo = res.rows.filter(r => !r.gstin && r.items.some(i => (i.cgst || i.sgst || i.igst))).length;
     if (supNo) res.issues.push({ invoice: supNo + ' purchases', error: 'GST charged but the supplier ledger has no GSTIN in Tally (Alt+F12 / ledger › GST registration details) — these cannot match GSTR-2B', warn: true });
-    if (!purSet.size) res.issues.push({ invoice: '—', error: 'No ledger found under "Purchase Accounts" in Tally — check the purchase ledgers\' group', warn: true });
+    if (!purSet.size && !extra.length) res.issues.push({ invoice: '—', error: 'No ledger found under "Purchase Accounts" in Tally — check the purchase ledgers\' group', warn: true });
     say(p + ' · purchase register by ledger: ' + purSet.size + ' purchase ledgers, ' + extra.length + ' Journal / Payment purchases added' + (supNo ? ', ' + supNo + ' without supplier GSTIN' : ''));
   } catch (e) { say('Purchase-by-ledger read skipped: ' + e.message); }
 }
@@ -5568,13 +5573,26 @@ if(document.readyState==='loading') document.addEventListener('DOMContentLoaded'
 #bnxUpdPop h3{margin:6px 0 8px;font-size:20px}
 #bnxUpdPop .pri{background:#c2570c;color:#fff;border-color:#c2570c;font-weight:700;padding:10px 18px;font-size:15px}
 </style>
+<style id="bnx-upd-css2">
+.bnx-un{border-left-width:6px!important;padding:14px 16px!important}
+.bnx-un h4{font-size:16px!important;line-height:1.3;margin:8px 0 6px!important}
+.bnx-ic{font-size:18px}
+.bnx-short{background:#fff4cc;border:1px solid #f2d36b;border-radius:10px;padding:9px 12px;margin:8px 0;font-size:14px;line-height:1.45;color:#3b2a00}
+.bnx-un.critical .bnx-short{background:#ffe1e1;border-color:#f3a1a1}
+.bnx-un p,#bnxUpdPop p{font-size:13px;color:#444}
+.bnx-do{background:#e8f6ec;border:1px solid #b6e0c3;border-radius:10px;padding:9px 12px;margin:8px 0;font-size:13px;line-height:1.45;color:#14391f}
+.bnx-src{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:12px;color:#555;margin-top:8px}
+.bnx-src button{margin-left:auto}
+#bnxUpdPop .bnx-short{font-size:15px}
+#bnxUpdBell svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+</style>
 <div id="bnxUpdDrawer" aria-label="GST updates"><header><h3>&#128276; GST Updates</h3><button class="chip" id="bnxUpdAll" type="button">Mark all read</button><button class="chip" id="bnxUpdX" type="button" aria-label="Close">&#10005;</button></header>
 <div class="chips" id="bnxUpdChips"></div><div id="bnxUpdList"></div></div>
 <div id="bnxUpdPop"><div class="box" id="bnxUpdBox"></div></div>
 <script id="bnx-upd-js">
 (function(){
   'use strict';
-  var URL_='gst-updates.json', AUTO_URL='' /* paste your gst-auto-capture web-app URL (ends /exec) here */, CK='bnx_gst_upd_cache', SEED={"version": 1, "updatedAt": "2026-12-20", "rules": [{"from": "2017-07-01", "gstr1Due": 11, "gstr3bDue": 20, "note": "Standard monthly due days"}], "notices": [{"id": "free-month-2026-12-20", "date": "2026-12-20", "effective": "2026-12-20", "severity": "important", "category": "Offer", "audience": ["ALL"], "title": "Every GST tool is open for everyone \u2014 free for one month", "summary": "GSTR-1, 3B, 9 / 9C, HSN, ITC mapping, 2B reconciliation, downloads and automatic Tally import are all open, with no sign-in. After 20 January 2027 a subscription starts. Got the coupon code from our YouTube video? Enter it in the sign-in box (Coupon) and every tool, present and future, stays open for you.", "action": "Enter the YouTube coupon once (Coupon button in the sign-in box) to keep everything open.", "link": "https://www.gst.gov.in/newsandupdates"}, {"id": "welcome-2026-12-20", "date": "2026-12-20", "effective": "2026-12-20", "severity": "info", "category": "Welcome", "audience": ["ALL"], "title": "GST Updates are now live in your workspace", "summary": "Every GST Council decision, CBIC notification, due-date change and portal update will appear here, one by one. Important items stay until you mark them as read. Always confirm the final rule on gst.gov.in.", "link": "https://www.gst.gov.in/newsandupdates"}]};
+  var URL_='gst-updates.json', AUTO_URL='' /* paste your gst-auto-capture web-app URL (ends /exec) here */, CK='bnx_gst_upd_cache', SEED={"version": 1, "updatedAt": "2026-12-20", "rules": [{"from": "2017-07-01", "gstr1Due": 11, "gstr3bDue": 20, "note": "Standard monthly due days"}], "notices": [{"id": "free-month-2026-12-20", "date": "2026-12-20", "effective": "2026-12-20", "severity": "important", "category": "Offer", "audience": ["ALL"], "title": "Every GST tool is open for everyone \u2014 free for one month", "summary": "GSTR-1, 3B, 9 / 9C, HSN, ITC mapping, 2B reconciliation, downloads and automatic Tally import are all open, with no sign-in. After 20 January 2027 a subscription starts. Got the coupon code from our YouTube video? Enter it in the sign-in box (Coupon) and every tool, present and future, stays open for you.", "action": "Enter the YouTube coupon once (Coupon button in the sign-in box) to keep everything open.", "link": "", "short": "Everything is free till 20 Jan 2027. Enter the YouTube coupon once to keep it free after that.", "sourceName": "Balaji NextGen offer"}, {"id": "welcome-2026-12-20", "date": "2026-12-20", "effective": "2026-12-20", "severity": "info", "category": "Welcome", "audience": ["ALL"], "title": "GST Updates are now live in your workspace", "summary": "Every GST Council decision, CBIC notification, due-date change and portal update will appear here, one by one. Important items stay until you mark them as read. Always confirm the final rule on gst.gov.in.", "link": "", "short": "New rules and due-date changes will show here. Tap the bell any time.", "sourceName": "Balaji NextGen"}, {"id": "gst2-rates-2025-09-22", "date": "2025-09-17", "effective": "2025-09-22", "severity": "important", "category": "Rate", "audience": ["ALL"], "title": "GST 2.0: new GST rates from 22 September 2025", "short": "Many goods and services moved to the 5% and 18% slabs. Check the rate before you make a bill.", "summary": "The 56th GST Council meeting cut and simplified rates on a wide range of goods and services. The rate notifications were issued on 17 September 2025 (goods: Notification 9/2025-Central Tax (Rate); services: 15/2025-Central Tax (Rate)) and apply from 22 September 2025.", "action": "Update the rate in your item master or Tally ledger, then check the HSN rate. For a supply that straddles 22 September, the time of supply (invoice date or payment date) decides the rate; see the Council FAQ.", "sourceName": "GST Council FAQ on the rate reforms (Sep 2025)", "link": "https://gstcouncil.gov.in/sites/default/files/2025-09/faq.pdf"}, {"id": "gstr3b-hardlock-2025-07", "date": "2025-06-16", "effective": "2025-07-01", "severity": "important", "category": "Portal", "audience": ["ALL"], "title": "GSTR-3B Table 3 can no longer be edited (July 2025 onwards)", "short": "3B sales figures now come only from GSTR-1. To fix them, file GSTR-1A before 3B.", "summary": "From the July 2025 tax period (filed in August 2025), the outward-supply values that flow into GSTR-3B Table 3 from GSTR-1, GSTR-1A or IFF are locked. You cannot type over them in 3B.", "action": "Finish and check GSTR-1 first. If a sales invoice is wrong, correct it in GSTR-1A in the same tax period, before you file 3B.", "sourceName": "GSTN advisory dated 16 Jun 2025 (GST portal, News & Updates)", "link": "https://www.gst.gov.in/newsandupdates"}, {"id": "gst-3yr-bar-2025-07", "date": "2025-06-07", "effective": "2025-07-01", "severity": "important", "category": "Due date", "audience": ["ALL"], "title": "Old returns cannot be filed after 3 years from the due date", "short": "A GST return more than 3 years past its due date is blocked for ever. File pending returns now.", "summary": "From the July 2025 tax period the portal blocks GSTR-1, 3B, 4, 5, 5A, 6, 7, 8 and 9/9C once three years have passed from the original due date (Finance Act 2023, in force from 1 Oct 2023). A blocked return cannot be filed later and the ITC of that period can be lost.", "action": "Open the 'Due dates' card on the dashboard. File any return that is close to 3 years old this week.", "sourceName": "GSTN advisory dated 7 Jun 2025 (copy on MahaGST)", "link": "https://www.mahagst.gov.in/public/uploads/gstnadvisory/1760596541_353%20Barring%20of%20GST%20Return%20on%20expiry%20of%20three%20years.pdf"}, {"id": "basics-monthly-routine", "date": "2025-04-01", "effective": "2017-07-01", "severity": "info", "category": "Basics", "audience": ["ALL"], "title": "New to GST? The monthly routine in four lines", "short": "Sales return by the 11th, tax return by the 20th, claim ITC only if the bill is in 2B.", "summary": "1. GSTR-1 (your sales) is due on the 11th. 2. GSTR-3B (the summary and tax payment) is due on the 20th. 3. Input tax credit is allowed only on invoices that show in GSTR-2B, so reconcile 2B with your books before 3B. 4. Last date to claim ITC for a year is 30 November after that year (Sec 16(4)).", "action": "Follow the 4 steps on Getting Started every month. Due days shown here are the standard rule; QRMP and notified extensions differ.", "sourceName": "CGST Act and Rules; due days as set in this app", "link": "https://www.gst.gov.in/newsandupdates"}]};
   var feed=SEED, filter='all', queue=[], qi=0;
   function $(i){return document.getElementById(i);}
   function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
@@ -5614,9 +5632,9 @@ if(document.readyState==='loading') document.addEventListener('DOMContentLoaded'
   }
   function card(n,r){
     var u=safeUrl(n.link), isR=!!r[n.id];
-    return '<div class="bnx-un '+esc(n.severity||'info')+(isR?' read':'')+'"><div class="m"><span style="font-size:18px">'+ico(n)+'</span><span class="bnx-tag '+esc(n.severity||'info')+'">'+esc((n.severity||'info').toUpperCase())+'</span><span>'+esc(n.category||'')+'</span><span>'+esc(n.date)+'</span>'+(n.auto?'<span class="bnx-tag">AUTO-CAPTURED \u00B7 verify on official site</span>':'')+(n.effective?'<span>Effective '+esc(n.effective)+'</span>':'')+'</div>'+
-      '<h4>'+esc(n.title)+'</h4><p>'+esc(n.summary)+'</p>'+(n.action?'<p><b>What to do:</b> '+esc(n.action)+'</p>':'')+
-      '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">'+(u?'<a href="'+esc(u)+'" target="_blank" rel="noopener">Official source \u2197</a>':'')+(isR?'':'<button type="button" data-r="'+esc(n.id)+'">Mark read</button>')+'</div></div>';
+    return '<div class="bnx-un '+esc(n.severity||'info')+(isR?' read':'')+'"><div class="m"><span class="bnx-ic">'+ico(n)+'</span><span class="bnx-tag '+esc(n.severity||'info')+'">'+esc((n.severity||'info').toUpperCase())+'</span><span>'+esc(n.category||'')+'</span><span>Dated '+esc(n.date)+'</span>'+(n.effective?'<span>Effective '+esc(n.effective)+'</span>':'')+(n.auto?'<span class="bnx-tag">AUTO-CAPTURED, verify</span>':'')+'</div>'+
+      '<h4>'+esc(n.title)+'</h4>'+(n.short?'<div class="bnx-short"><b>In short:</b> '+esc(n.short)+'</div>':'')+'<p>'+esc(n.summary)+'</p>'+(n.action?'<div class="bnx-do"><b>What to do:</b> '+esc(n.action)+'</div>':'')+
+      '<div class="bnx-src">'+(u?'<span>Source: '+esc(n.sourceName||'Official')+'</span> <a href="'+esc(u)+'" target="_blank" rel="noopener">Open source \u2197</a>':(n.sourceName?'<span>Source: '+esc(n.sourceName)+'</span>':''))+(isR?'':'<button type="button" data-r="'+esc(n.id)+'">Mark read</button>')+'</div></div>';
   }
   function render(){
     chips(); var r=readSet(), a=items();
@@ -5637,8 +5655,8 @@ if(document.readyState==='loading') document.addEventListener('DOMContentLoaded'
     var u=safeUrl(n.link);
     var dots=''; for(var di=0;di<queue.length&&di<12;di++) dots+='<span style="display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px;background:'+(di===qi?'#2563eb':di<qi?'#16a34a':'#d1d5db')+'"></span>';
     box.innerHTML='<div style="font-size:34px;line-height:1">'+ico(n)+'</div><div class="cnt" style="margin:6px 0">Update '+(qi+1)+' of '+queue.length+' &nbsp; '+dots+'</div><div class="m"><span class="bnx-tag '+esc(n.severity||'info')+'">'+esc((n.severity||'info').toUpperCase())+'</span> <span style="font-size:12px;color:#777">'+esc(n.category||'')+' \u00B7 '+esc(n.date)+(n.effective?' \u00B7 effective '+esc(n.effective):'')+'</span>'+(n.auto?' <span class="bnx-tag">AUTO-CAPTURED \u00B7 verify</span>':'')+'</div>'+
-      '<h3>'+esc(n.title)+'</h3><p style="line-height:1.55">'+esc(n.summary)+'</p>'+(n.action?'<p><b>What to do:</b> '+esc(n.action)+'</p>':'')+
-      (u?'<p><a href="'+esc(u)+'" target="_blank" rel="noopener">Read official source \u2197</a></p>':'')+
+      '<h3>'+esc(n.title)+'</h3>'+(n.short?'<div class="bnx-short"><b>In short:</b> '+esc(n.short)+'</div>':'')+'<p style="line-height:1.55">'+esc(n.summary)+'</p>'+(n.action?'<div class="bnx-do"><b>What to do:</b> '+esc(n.action)+'</div>':'')+
+      (u?'<p class="bnx-src"><span>Source: '+esc(n.sourceName||'Official')+'</span> <a href="'+esc(u)+'" target="_blank" rel="noopener">Open source \u2197</a></p>':(n.sourceName?'<p class="bnx-src"><span>Source: '+esc(n.sourceName)+'</span></p>':''))+
       '<div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap"><button type="button" class="pri" id="bnxUpdOk">'+(qi===queue.length-1?'Got it':'Got it, next')+'</button>'+
       (qi>0?'<button type="button" id="bnxUpdBack">\u2190 Back</button>':'')+(n.severity==='critical'?'':'<button type="button" id="bnxUpdLater">Remind me later</button>')+(queue.length-qi>1?'<button type="button" id="bnxUpdSkip">Mark all read</button>':'')+'</div>';
     $('bnxUpdPop').classList.add('on');
@@ -5673,7 +5691,7 @@ if(document.readyState==='loading') document.addEventListener('DOMContentLoaded'
   }
   function init(){
     var bell=document.querySelector('.t-btn[data-tip="Notifications"]');
-    if(bell){ bell.id='bnxUpdBell'; bell.setAttribute('data-tip','GST updates'); bell.onclick=open; var d=bell.querySelector('.t-dot'); if(d) d.remove(); bell.insertAdjacentHTML('beforeend','<span id="bnxUpdN"></span>'); }
+    if(bell){ bell.id='bnxUpdBell'; bell.setAttribute('aria-label','GST updates'); bell.insertAdjacentHTML('afterbegin','<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/></svg>'); Array.prototype.slice.call(bell.childNodes).forEach(function(c){ if(c.nodeType===3) c.remove(); }); bell.setAttribute('data-tip','GST updates'); bell.onclick=open; var d=bell.querySelector('.t-dot'); if(d) d.remove(); bell.insertAdjacentHTML('beforeend','<span id="bnxUpdN"></span>'); }
     $('bnxUpdX').onclick=close; $('bnxUpdAll').onclick=function(){ markRead(items().map(function(n){ return n.id; })); render(); };
     document.addEventListener('keydown',function(e){ if(e.key==='Escape') close(); });
     window.bnxUpdates={open:open,reload:load};
@@ -5730,5 +5748,278 @@ if(document.readyState==='loading') document.addEventListener('DOMContentLoaded'
 })();
 </script>
 
+<style id="bnx-nav-final-css">
+/* ===== Sidebar: one clean, readable menu (2026-12-20) ===== */
+.sidebar{background:linear-gradient(180deg,#fff8ec 0%,#ffe6bd 55%,#ffd39a 100%)}
+.sidebar .sidebar-body{padding:6px 0 14px;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#e2a650 transparent}
+.sidebar .sidebar-body::-webkit-scrollbar{width:6px}.sidebar .sidebar-body::-webkit-scrollbar-thumb{background:#e2a650;border-radius:6px}
+.sidebar .s-section{font-size:12px;letter-spacing:.02em;text-transform:none;color:#7a3e00;font-weight:700;padding:14px 16px 5px;margin:0}
+.sidebar .s-section:first-child{padding-top:8px}
+.sidebar .nav-item{margin:1px 8px;padding:0 10px;min-height:38px;border-radius:10px;font-size:13.5px;font-weight:500;color:#4a2a05;gap:11px;transition:background .15s,color .15s}
+.sidebar .nav-item:hover{background:rgba(255,255,255,.6);color:#2b1700}
+.sidebar .nav-item:focus-visible{outline:2px solid #9a4a00;outline-offset:-2px}
+.sidebar .nav-item.active{background:#fff;color:#9a4a00;font-weight:700;box-shadow:0 1px 3px rgba(122,62,0,.18)}
+.sidebar .nav-item.active::before{left:-8px;top:7px;bottom:7px;width:4px;background:#c2570c;border-radius:0 4px 4px 0}
+.sidebar .nav-item.demo-link{color:#9a4a00;font-weight:600}
+.sidebar .nav-label{min-width:0}
+.sidebar kbd.bnxk{display:none}
+.sidebar .nav-ext{font-size:12px;opacity:.6;margin-left:auto}
+.sidebar .sidebar-footer{border-top:1px solid rgba(122,62,0,.18);background:rgba(255,255,255,.35)}
+.sidebar .sf-name{color:#3b2000}.sidebar .sf-role{color:#7a4a15}
+.sidebar .sf-avatar{background:#c2570c}
+.sidebar.collapsed .nav-item{margin:2px 6px;padding:0;justify-content:center}
+.sidebar.collapsed .nav-item.active::before{left:-6px}
+.sidebar.collapsed .lock-tag,.sidebar.collapsed .nav-ext{display:none}
+.sidebar.collapsed .s-section{display:block;height:1px;font-size:0;padding:0;margin:8px 14px;background:rgba(122,62,0,.2)}
+@media(max-width:900px){.sidebar .nav-item{min-height:44px}}
+</style>
+<script id="bnx-nav-final">
+/* Final sidebar: fixed order, one active item, tooltips, no duplicate icons. Keeps every id/onclick other scripts rely on. */
+(function(){
+  var SPEC=[
+   ['Start here',[
+     ['welcome','Welcome','A 1-minute tour of this tool'],
+     ['start','Getting Started','One-time setup, then the same 4 steps every month'],
+     ['help','Help & Guide','Plain-English help for every page'],
+     ['videos','Video guides','Watch short how-to videos'],
+     ['sheet','GST Google Sheet','Open the linked Google Sheet'],
+     ['demo','Try the demo','Practise with sample data']]],
+   ['Overview',[
+     ['dashboard','GST Dashboard','Month status, due dates and what to do next'],
+     ['express','Express GST','Fastest way to prepare a month'],
+     ['clients','Client Manager','Add and switch clients; backup and restore']]],
+   ['Data upload',[
+     ['upload2b','Upload GST Portal 2B','Your supplier invoices as the portal shows them (GSTR-2B)'],
+     ['uploadbooks','Upload Books ITC','Your purchase register from your books or Tally'],
+     ['uploadsales','Upload Sales Register','Your sales register from your books or Tally']]],
+   ['GST returns',[
+     ['tally','GST Auto Desk','Tally view: every return refreshed in one place'],
+     ['gstr1','GSTR-1 (Outward)','Sales return, due on the 11th'],
+     ['hsn','HSN Summary','HSN-wise sales summary for GSTR-1 Table 12'],
+     ['itcmap','ITC Mapping','Decide which purchases give input tax credit'],
+     ['gstr2b','GSTR-2B (ITC)','Credit the portal allows you this month'],
+     ['gstr3b','GSTR-3B (Summary)','Tax summary and payment, due on the 20th']]],
+   ['Checks and reports',[
+     ['recon','2B vs Books Recon','Match your purchases with GSTR-2B and find ITC at risk'],
+     ['erptally','ERP and Tally Report','Compare ERP data with Tally'],
+     ['notices','Notices & full check','GST notices and a full pre-filing check'],
+     ['reports','Reports & CA pack','Print-ready reports for your CA']]],
+   ['Annual and tax',[
+     ['gstr9','GSTR-9 Annual','Annual return built from the whole year'],
+     ['gstr9c','GSTR-9C (Reconcile)','Reconcile the annual return with audited accounts'],
+     ['annualrpt','Annual Report','12-month summary with difference alerts'],
+     ['itr','ITR & Tax','Income-tax help']]],
+   ['Export and records',[
+     ['jsonexport','JSON Export / Upload','JSON files for the GST portal offline tool'],
+     ['ledger','GST Ledger','Your GST ledger'],
+     ['txn','All Transactions','Every sale and purchase line']]]
+  ];
+  var ID={tally:'navTally',erptally:'navErpTally',reports:'navReports',notices:'navNotices',itr:'navItr',express:'navExpress',txn:'navTxn'};
+  var ICON={welcome:'\uD83D\uDC4B',start:'\uD83D\uDE80',help:'\u2753',videos:'\uD83C\uDFAC',sheet:'\uD83D\uDCD7',demo:'\uD83C\uDFAC',dashboard:'\uD83D\uDCCA',express:'\u26A1',clients:'\uD83D\uDC65',upload2b:'\uD83D\uDCE5',uploadbooks:'\uD83D\uDCD6',uploadsales:'\uD83D\uDCE4',tally:'\u26A1',gstr1:'\uD83D\uDCC4',hsn:'\uD83C\uDFF7',itcmap:'\uD83E\uDDED',gstr2b:'\uD83D\uDCCB',gstr3b:'\uD83D\uDCD1',recon:'\uD83D\uDD0D',erptally:'\uD83D\uDD00',notices:'\uD83D\uDCE8',reports:'\uD83D\uDCD1',gstr9:'\uD83D\uDCF0',gstr9c:'\uD83D\uDCCA',annualrpt:'\uD83C\uDFC6',itr:'\uD83E\uDDEE',jsonexport:'\u2B07\uFE0F',ledger:'\uD83D\uDCD2',txn:'\uD83E\uDDFE'};
+  /* own icons where two items would otherwise look the same */
+  var SVG={videos:'<rect x="2" y="5" width="20" height="14" rx="3"/><path d="m10 9 5 3-5 3z"/>',demo:'<path d="M9 3h6M10 3v6L4.5 19a1.5 1.5 0 0 0 1.3 2.2h12.4A1.5 1.5 0 0 0 19.5 19L14 9V3M7.5 14h9"/>',gstr9c:'<path d="M9 3H5a2 2 0 0 0-2 2v4M15 3h4a2 2 0 0 1 2 2v4M9 21H5a2 2 0 0 1-2-2v-4M15 21h4a2 2 0 0 0 2-2v-4M8 12h8"/>',reports:'<path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v7H6z"/>',express:'<path d="M13 2 3 14h9l-1 8 10-12h-9z"/>',annualrpt:'<path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0zM17 5h3v2a3 3 0 0 1-3 3M7 5H4v2a3 3 0 0 0 3 3"/>',txn:'<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>'};
+  var CLICK={videos:"bnxVideos()",sheet:"bnxOpenSheet()",demo:"window.open(GST_DEMO_URL,'_blank','noopener')",txn:"G4.txn('sales')",erptally:"G4.tab='erptally';showPage('recon')"};
+  var EXT={sheet:1,demo:1}; var DYN={notices:1,itr:1}; /* their page is created by their own module when it adds its menu item, so never pre-create the item */
+  var PAGE2KEY={bnxreports:'reports'};
+  function all(){return [].slice.call(document.querySelectorAll('#sidebar .nav-item'));}
+  function oc(n){return n.getAttribute('onclick')||'';}
+  function find(k,pool){
+    return pool.filter(function(n){
+      var c=oc(n);
+      if(n.id&&ID[k]===n.id) return true;
+      if(k==='videos') return /bnxVideos/.test(c);
+      if(k==='sheet') return /bnxOpenSheet/.test(c);
+      if(k==='demo') return n.classList.contains('demo-link');
+      if(k==='txn'||k==='erptally') return false;
+      if(/G4\.tab|G4\.txn/.test(c)) return false;
+      if(k==='reports') return false;
+      return c.indexOf("showPage('"+k+"')")>=0;
+    });
+  }
+  function mk(k,label){
+    var d=document.createElement('div'); d.className='nav-item'+(k==='demo'?' demo-link':'');
+    if(ID[k]) d.id=ID[k];
+    d.setAttribute('onclick',CLICK[k]||("showPage('"+k+"')"));
+    d.innerHTML='<span class="nav-icon">'+(ICON[k]||'\u2022')+'</span><span class="nav-label"></span>';
+    d.querySelector('.nav-label').textContent=label; return d;
+  }
+  var busy=false;
+  function build(){
+    var body=document.querySelector('#sidebar .sidebar-body'); if(!body||busy) return; busy=true;
+    try{
+      var pool=all(), frag=document.createDocumentFragment(), used=[];
+      SPEC.forEach(function(sec){
+        var h=document.createElement('div'); h.className='s-section'; h.textContent=sec[0]; frag.appendChild(h);
+        sec[1].forEach(function(it){
+          var k=it[0], hit=find(k,pool); if(!hit[0]&&DYN[k]&&!document.getElementById('pg-'+k)) return; var n=hit[0]||mk(k,it[1]);
+          hit.slice(1).forEach(function(x){used.push(x);});
+          used.push(n);
+          n.setAttribute('data-key',k);
+          var lab=n.querySelector('.nav-label');
+          if(lab){ var t=lab.querySelector('.lock-tag'); if(!t) lab.firstChild&&lab.firstChild.nodeType===3?lab.firstChild.nodeValue=it[1]:(lab.textContent=it[1]); else lab.firstChild.nodeValue=it[1]; }
+          n.querySelectorAll('.nav-badge').forEach(function(b){ if(k!=='notices') b.remove(); });
+          n.title=it[2]; n.setAttribute('role','link'); n.tabIndex=0;
+          if(EXT[k]&&!n.querySelector('.nav-ext')) n.insertAdjacentHTML('beforeend','<span class="nav-ext" aria-hidden="true">\u2197</span>');
+          if(SVG[k]){ var ic=n.querySelector('.nav-icon'); if(ic){ ic.setAttribute('data-svg','1'); ic.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true">'+SVG[k]+'</svg>'; } }
+          frag.appendChild(n);
+        });
+      });
+      /* anything else left in the body that is not a known item is dropped (duplicates); sections are rebuilt */
+      body.innerHTML=''; body.appendChild(frag);
+    }catch(e){ console.warn('[nav-final]',e); }
+    busy=false; sync();
+  }
+  function curKey(){
+    var p=(typeof GST!=='undefined'&&GST.page)||'dashboard';
+    if(p==='recon'&&typeof G4!=='undefined'&&G4.tab==='erptally') return 'erptally';
+    return PAGE2KEY[p]||p;
+  }
+  function sync(){
+    var k=curKey();
+    all().forEach(function(n){ var on=n.getAttribute('data-key')===k; n.classList.toggle('active',on); if(on) n.setAttribute('aria-current','page'); else n.removeAttribute('aria-current'); });
+  }
+  function needsBuild(){
+    var body=document.querySelector('#sidebar .sidebar-body'); if(!body) return false;
+    return !!body.querySelector('.nav-item:not([data-key])');
+  }
+  document.addEventListener('keydown',function(e){ if((e.key==='Enter'||e.key===' ')&&e.target&&e.target.classList&&e.target.classList.contains('nav-item')){ e.preventDefault(); e.target.click(); } });
+  function hook(){
+    ['showPage','drawGST'].forEach(function(f){ var o=window[f]; if(typeof o!=='function'||o.__nf) return; var w=function(){ var r=o.apply(this,arguments); try{ if(needsBuild()) build(); else sync(); }catch(e){} return r; }; w.__nf=1; window[f]=w; });
+  }
+  function start(){
+    build(); hook();
+    var body=document.querySelector('#sidebar .sidebar-body');
+    if(body) new MutationObserver(function(){ if(!busy&&needsBuild()) build(); }).observe(body,{childList:true});
+    document.getElementById('sidebar').addEventListener('click',function(){ setTimeout(sync,60); });
+    setInterval(function(){ hook(); if(needsBuild()) build(); else sync(); },1200);
+  }
+  if(document.readyState==='complete') setTimeout(start,600); else addEventListener('load',function(){ setTimeout(start,600); });
+})();
+</script>
+<script id="bnx-sound">
+/* Sounds (no files needed): new GST update, Tally capture finished, capture needs review. Mute button in the top bar. */
+(function(){
+  var ctx=null, KEY='bnx_gst_sound';
+  function on(){ try{ return localStorage.getItem(KEY)!=='0'; }catch(e){ return true; } }
+  function ac(){ if(!ctx){ var C=window.AudioContext||window.webkitAudioContext; if(!C) return null; ctx=new C(); } if(ctx.state==='suspended') ctx.resume(); return ctx; }
+  function tone(f,t0,d,v){ var c=ac(); if(!c) return; var o=c.createOscillator(), g=c.createGain(); o.type='sine'; o.frequency.value=f; var t=c.currentTime+t0;
+    g.gain.setValueAtTime(0.0001,t); g.gain.exponentialRampToValueAtTime(v||0.18,t+0.02); g.gain.exponentialRampToValueAtTime(0.0001,t+d); o.connect(g); g.connect(c.destination); o.start(t); o.stop(t+d+0.02); }
+  var SND={ update:function(){ tone(880,0,.22); tone(1175,.16,.34); }, done:function(){ tone(660,0,.16); tone(880,.13,.16); tone(1320,.26,.32); }, warn:function(){ tone(330,0,.2,.2); tone(262,.18,.32,.2); } };
+  function play(k){ if(!on()) return; try{ SND[k]&&SND[k](); }catch(e){} }
+  window.bnxSound={play:play,isOn:on};
+  /* browsers allow sound only after the first click or key press */
+  ['click','keydown','touchstart'].forEach(function(e){ addEventListener(e,function(){ try{ ac(); }catch(x){} },{once:true,capture:true}); });
+  /* 1. a GST update popup opens */
+  var pop=document.getElementById('bnxUpdPop'), wasOn=false;
+  if(pop) new MutationObserver(function(){ var now=pop.classList.contains('on'); if(now&&!wasOn) play('update'); wasOn=now; }).observe(pop,{attributes:true,attributeFilter:['class']});
+  /* 2. the red count on the bell goes up (new update arrives while the app is open) */
+  var last=0; setInterval(function(){ var el=document.getElementById('bnxUpdN'); var n=el&&el.style.display!=='none'?(parseInt(el.textContent,10)||(el.textContent==='9+'?10:0)):0; if(n>last&&last>=0&&window.__bnxSndReady) play('update'); last=n; window.__bnxSndReady=true; },1500);
+  /* 3. Tally capture finished / needs review */
+  function wrap(){ if(typeof G4==='undefined'||!G4.capture||G4.capture.__snd) return; var o=G4.capture; var w=async function(){ try{ var r=await o.apply(this,arguments); var bad=(G4.issues||[]).filter(function(x){return !x.warn;}).length; play(bad?'warn':'done'); return r; }catch(e){ play('warn'); throw e; } }; w.__snd=1; G4.capture=w; }
+  setInterval(wrap,1000); wrap();
+  /* mute button */
+  function btn(){ var tr=document.querySelector('.topbar-right'); if(!tr||document.getElementById('bnxSoundBtn')) return; var b=document.createElement('button'); b.id='bnxSoundBtn'; b.type='button'; b.className='t-btn';
+    function paint(){ b.setAttribute('data-tip',on()?'Sound on (click to mute)':'Sound off (click to turn on)'); b.setAttribute('aria-label',b.getAttribute('data-tip')); b.setAttribute('aria-pressed',on()?'true':'false');
+      b.innerHTML='<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H3v6h3l5 4z"/>'+(on()?'<path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>':'<path d="m16 9 5 6M21 9l-5 6"/>')+'</svg>'; }
+    b.onclick=function(){ try{ localStorage.setItem(KEY,on()?'0':'1'); }catch(e){} paint(); if(on()) play('done'); }; paint();
+    var bell=document.getElementById('bnxUpdBell'); if(bell&&bell.parentNode===tr) tr.insertBefore(b,bell); else tr.appendChild(b); }
+  setInterval(btn,1000); btn();
+})();
+</script>
+<style id="bnx-reg-css">
+#bnxReg{position:fixed;inset:0;z-index:19600;background:rgba(30,20,10,.55);display:none;align-items:center;justify-content:center;padding:16px;font-family:'DM Sans',system-ui,sans-serif}
+#bnxReg.on{display:flex}
+#bnxReg .rc{display:grid;grid-template-columns:minmax(260px,5fr) minmax(300px,6fr);width:min(1000px,100%);max-height:94vh;overflow:auto;background:#fff;border-radius:22px;box-shadow:0 30px 80px rgba(0,0,0,.35)}
+#bnxReg .rl{background:linear-gradient(160deg,#e85d0c,#a23a03);color:#fff;padding:30px 30px 26px;display:flex;flex-direction:column;gap:14px}
+#bnxReg .rl img{width:58px;height:58px;border-radius:12px;background:#fff;padding:4px;object-fit:contain}
+#bnxReg .rl h2{margin:6px 0 0;font-size:26px;line-height:1.15}
+#bnxReg .rl small{font-weight:700;opacity:.9}
+#bnxReg .rl ul{list-style:none;margin:6px 0 0;padding:0;display:grid;gap:9px;font-size:14.5px}
+#bnxReg .rl li:before{content:"\2713";font-weight:700;margin-right:9px}
+#bnxReg .tip{margin-top:auto;background:rgba(255,255,255,.16);border-radius:14px;padding:14px 16px;font-size:14px;line-height:1.45;min-height:84px}
+#bnxReg .tip b{display:block;font-size:12px;opacity:.85;margin-bottom:4px}
+#bnxReg .rr{padding:30px 32px 24px}
+#bnxReg .rr h3{margin:0;font-size:25px;color:#1b1b1b}
+#bnxReg .rr p.sub{margin:4px 0 14px;color:#666;font-size:14px}
+#bnxReg label{display:block;font-size:13px;font-weight:700;color:#222;margin:12px 0 5px;text-transform:none;letter-spacing:0}
+#bnxReg input[type=text],#bnxReg input[type=tel],#bnxReg input[type=email]{width:100%;box-sizing:border-box;padding:13px 14px;border:1px solid #d6dbe6;border-radius:10px;font:inherit;font-size:15px;background:#fff;color:#111}
+#bnxReg input:focus{outline:2px solid #e85d0c;outline-offset:1px;border-color:#e85d0c}
+#bnxReg .ph{display:flex;gap:8px}#bnxReg .ph span{padding:13px 14px;border:1px solid #d6dbe6;border-radius:10px;color:#666;background:#fafafa}
+#bnxReg label.ck{display:flex;text-transform:none;letter-spacing:0;font-weight:400;gap:10px;align-items:flex-start;font-size:13px;color:#333;margin-top:14px;line-height:1.45;font-weight:400}
+#bnxReg .ck input{margin-top:3px;width:17px;height:17px;flex:none}
+#bnxReg .err{color:#b42318;font-size:13px;min-height:18px;margin-top:8px}
+#bnxReg .go{width:100%;margin-top:6px;padding:15px;border:0;border-radius:10px;background:#ff5f0f;color:#fff;font-size:16px;font-weight:700;font-family:inherit;cursor:pointer}
+#bnxReg .go:hover{background:#e85d0c}
+#bnxReg .ft{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:12px;font-size:12.5px;color:#666}
+#bnxReg .ft a,#bnxReg .ft button{color:#1d4ed8;background:none;border:0;padding:0;font:inherit;cursor:pointer;text-decoration:underline}
+#bnxAddUser{display:flex;align-items:center;gap:8px;margin:0 10px 8px;padding:9px 12px;border:1px dashed #c2570c;border-radius:10px;background:rgba(255,255,255,.55);color:#7a3e00;font-size:13px;font-weight:600;font-family:inherit;cursor:pointer}
+#bnxAddUser:hover{background:#fff}
+.sidebar.collapsed #bnxAddUser span{display:none}
+@media(max-width:760px){#bnxReg .rc{grid-template-columns:1fr}#bnxReg .tip{display:none}#bnxReg .rl{padding:20px}}
+</style>
+<div id="bnxReg" role="dialog" aria-modal="true" aria-labelledby="bnxRegT"><div class="rc">
+ <div class="rl"><img id="bnxRegLogo" alt="Balaji NextGen"><div><h2>Balaji NextGen GST</h2><small>ERP &bull; GST &bull; Accounts &bull; AI</small></div>
+  <ul><li>GSTR-1, 3B, 9 and 9C made from your books</li><li>Tally capture, including Journal vouchers</li><li>2B reconciliation with ITC at risk</li><li>Your accounting data stays on your computer</li></ul>
+  <div class="tip"><b>Tip of the day</b><span id="bnxRegTip"></span></div></div>
+ <div class="rr"><h3 id="bnxRegT">Let’s get you started</h3><p class="sub" id="bnxRegSub">Enter your details once. It takes about 20 seconds.</p>
+  <label for="bnxRN">Your name</label><input id="bnxRN" type="text" autocomplete="name" maxlength="80">
+  <label for="bnxRM">Mobile number</label><div class="ph"><span>+91</span><input id="bnxRM" type="tel" inputmode="numeric" autocomplete="tel-national" maxlength="10" placeholder="10-digit mobile"></div>
+  <label for="bnxRE">Email (optional)</label><input id="bnxRE" type="email" autocomplete="email" maxlength="100">
+  <label for="bnxRF">Firm / company name (optional)</label><input id="bnxRF" type="text" autocomplete="organization" maxlength="100" placeholder="e.g. Balaji Traders">
+  <label class="ck"><input id="bnxRC" type="checkbox" checked> <span>I agree that these details and basic device information (browser, language, screen) may be stored and used to contact and support me about this software.</span></label>
+  <div class="err" id="bnxRErr" role="alert"></div>
+  <button type="button" class="go" id="bnxRGo">Start using the app</button>
+  <div class="ft"><span id="bnxRCount"></span><span><button type="button" id="bnxRCsv">Download user list (CSV)</button> &nbsp; <button type="button" id="bnxRSkip">Skip for now</button></span></div></div>
+</div></div>
+<script id="bnx-reg">
+/* New-user registration, same style as Smart TallySync Pro. Saved on this PC; also sent to REG_URL if you paste your web-app URL. */
+(function(){
+  var REG_URL='' /* optional: paste your Google Apps Script web-app URL (ends /exec) to receive every new user in your sheet */, UK='bnx_gst_users', CUR='bnx_gst_reg', SK='bnx_gst_reg_skip';
+  var TIPS=['File GSTR-1 by the 11th and GSTR-3B by the 20th.','Claim ITC only on invoices that show in GSTR-2B.','Capture from Tally every week, not only at month-end.','Check the supplier GSTIN in Tally before you book a bill.','File any pending return before it is 3 years old.'];
+  function $(i){return document.getElementById(i);}
+  function users(){ try{ return JSON.parse(localStorage.getItem(UK)||'[]'); }catch(e){ return []; } }
+  function save(u){ try{ localStorage.setItem(UK,JSON.stringify(u)); }catch(e){} }
+  var ti=0,timer=null;
+  function tip(){ $('bnxRegTip').textContent=TIPS[ti++%TIPS.length]; }
+  function count(){ var n=users().length; $('bnxRCount').textContent=n?(n+' user'+(n>1?'s':'')+' registered on this PC'):''; $('bnxRCsv').style.display=n?'':'none'; }
+  function open(add){
+    var lg=document.querySelector('img.brand-logo-img'); if(lg) $('bnxRegLogo').src=lg.src;
+    ['bnxRN','bnxRM','bnxRE','bnxRF'].forEach(function(i){ $(i).value=''; }); $('bnxRC').checked=true; $('bnxRErr').textContent='';
+    $('bnxRegT').textContent=add?'Add a new user':'Let’s get you started'; $('bnxRegSub').textContent=add?'Enter the new user’s details. Each person is saved separately.':'Enter your details once. It takes about 20 seconds.';
+    $('bnxRSkip').textContent=add?'Cancel':'Skip for now';
+    count(); tip(); clearInterval(timer); timer=setInterval(tip,6000); $('bnxReg').classList.add('on'); setTimeout(function(){ $('bnxRN').focus(); },50);
+  }
+  function close(){ $('bnxReg').classList.remove('on'); clearInterval(timer); }
+  function device(){ return {browser:navigator.userAgent.slice(0,160),language:navigator.language||'',screen:screen.width+'x'+screen.height,page:location.pathname.split('/').pop()||''}; }
+  function submit(){
+    var n=$('bnxRN').value.trim().replace(/\s+/g,' '), m=$('bnxRM').value.replace(/\D/g,''), e=$('bnxRE').value.trim(), f=$('bnxRF').value.trim(), er=$('bnxRErr');
+    if(n.length<2){ er.textContent='Please enter the name.'; $('bnxRN').focus(); return; }
+    if(!/^[6-9]\d{9}$/.test(m)){ er.textContent='Enter a valid 10-digit mobile number.'; $('bnxRM').focus(); return; }
+    if(e&&!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e)){ er.textContent='That email does not look right. Fix it or leave it empty.'; $('bnxRE').focus(); return; }
+    if(!$('bnxRC').checked){ er.textContent='Please tick the agreement to continue.'; return; }
+    var all=users(), rec={name:n,mobile:m,email:e,firm:f,consent:true,added:new Date().toISOString(),device:device()}, i=all.findIndex(function(x){return x.mobile===m;});
+    if(i>=0){ rec.added=all[i].added; rec.updated=new Date().toISOString(); all[i]=rec; } else all.push(rec);
+    save(all); try{ localStorage.setItem(CUR,m); }catch(x){}
+    if(REG_URL){ try{ fetch(REG_URL,{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({action:'gstRegister',user:rec})}); }catch(x){} }
+    try{ var c=window.GST&&GST.client; }catch(x){}
+    close(); if(window.G4&&G4.toast) G4.toast('Welcome, '+n.split(' ')[0]+'! User saved.');
+    if(window.bnxSound) bnxSound.play('done');
+  }
+  function csv(){
+    var q=function(v){ return '"'+String(v==null?'':v).replace(/"/g,'""')+'"'; }, rows=[['Name','Mobile','Email','Firm','Added','Browser','Language','Screen']].concat(users().map(function(u){ return [u.name,u.mobile,u.email,u.firm,u.added,(u.device||{}).browser,(u.device||{}).language,(u.device||{}).screen]; }));
+    var a=document.createElement('a'); a.href=URL.createObjectURL(new Blob(['\ufeff'+rows.map(function(r){return r.map(q).join(',');}).join('\r\n')],{type:'text/csv'})); a.download='gst-users.csv'; document.body.appendChild(a); a.click(); setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); },500);
+  }
+  $('bnxRGo').onclick=submit; $('bnxRCsv').onclick=csv;
+  $('bnxRSkip').onclick=function(){ try{ sessionStorage.setItem(SK,'1'); }catch(e){} close(); };
+  $('bnxReg').addEventListener('keydown',function(e){ if(e.key==='Enter'&&e.target.tagName==='INPUT'&&e.target.type!=='checkbox'){ e.preventDefault(); submit(); } if(e.key==='Escape'){ $('bnxRSkip').click(); } });
+  /* "+ Add new user" button above the sidebar footer */
+  function addBtn(){ var sb=document.getElementById('sidebar'), ft=sb&&sb.querySelector('.sidebar-footer'); if(!ft||$('bnxAddUser')) return; var b=document.createElement('button'); b.id='bnxAddUser'; b.type='button'; b.title='Register a new user'; b.innerHTML='<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M19 8v6M16 11h6"/></svg><span>Add new user</span>'; b.onclick=function(){ open(true); }; ft.parentNode.insertBefore(b,ft); }
+  setInterval(addBtn,1000); addBtn();
+  window.bnxRegister={open:function(){ open(true); },users:users};
+  /* first visit on this PC: show once */
+  function first(){ var seen=false; try{ seen=!!localStorage.getItem(CUR)||sessionStorage.getItem(SK)==='1'||users().length>0; }catch(e){} if(!seen) open(false); }
+  if(document.readyState==='complete') setTimeout(first,900); else addEventListener('load',function(){ setTimeout(first,900); });
+})();
+</script>
 </body>
 </html>

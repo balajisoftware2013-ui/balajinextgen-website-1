@@ -13,8 +13,17 @@ def request_xml(company, period):
     msg=ET.SubElement(ET.SubElement(desc,'TDL'),'TDLMESSAGE');col=ET.SubElement(msg,'COLLECTION',NAME='BNXPurchaseRead',ISMODIFY='No')
     ET.SubElement(col,'TYPE').text='Voucher';ET.SubElement(col,'FETCH').text='*,ALLLEDGERENTRIES.*,LEDGERENTRIES.*,ALLINVENTORYENTRIES.*'
     ET.SubElement(col,'FILTER').text='BNXPurchaseFilter'
-    ET.SubElement(msg,'SYSTEM',TYPE='Formulae',NAME='BNXPurchaseFilter').text='$$IsPurchase:$VoucherTypeName AND NOT $IsCancelled AND NOT $IsOptional'
+    ET.SubElement(msg,'SYSTEM',TYPE='Formulae',NAME='BNXPurchaseFilter').text='($$IsPurchase:$VoucherTypeName OR $$IsJournal:$VoucherTypeName) AND NOT $IsCancelled AND NOT $IsOptional'
     return ET.tostring(root,encoding='utf-8')
+
+def guess_role(name):
+    n=name.upper()
+    if re.search(r'\bCESS\b',n):return 'cess'
+    if re.search(r'IGST|\bI\.?\s?GST\b|INTEGRATED',n):return 'igst'
+    if re.search(r'CGST|\bC\.?\s?GST\b|(CENTRAL\s*(TAX|GST)|(TAX|GST)\s*CENTRAL)',n):return 'cgst'
+    if re.search(r'SGST|UTGST|\bS\.?\s?GST\b|(STATE\s*(TAX|GST)|(TAX|GST)\s*STATE)',n):return 'sgst'
+    if 'ROUND' in n:return 'roundOff'
+    return None
 
 def parse_purchases(text, company, period, mapping):
     if '<!DOCTYPE' in text.upper() or '<!ENTITY' in text.upper():raise ValueError('XML entities not accepted')
@@ -24,7 +33,6 @@ def parse_purchases(text, company, period, mapping):
     if errors:raise ValueError('; '.join(e.text or '' for e in errors))
     if root.tag.upper() not in ('ENVELOPE','DATA','RESPONSE'):raise ValueError('Unexpected Tally response')
     groups={k:[str(x).strip() for x in mapping.get(k,[]) if str(x).strip()] for k in ('base','cgst','sgst','igst','cess','roundOff')}
-    if not groups['base']:raise ValueError('At least one purchase taxable ledger required')
     names={}
     for role,ledgers in groups.items():
         for name in ledgers:
@@ -38,7 +46,15 @@ def parse_purchases(text, company, period, mapping):
             if (v.findtext('ISCANCELLED','No').lower()=='yes' or v.findtext('ISOPTIONAL','No').lower()=='yes'):continue
             raw=v.findtext('DATE','');date=raw[:4]+'-'+raw[4:6]+'-'+raw[6:8] if re.fullmatch(r'\d{8}',raw) else raw
             if not date.startswith(period+'-'):raise ValueError('Voucher date outside requested month')
-            party=v.findtext('PARTYLEDGERNAME','').strip();gstin=v.findtext('PARTYGSTIN','').strip().upper()
+            is_j=v.findtext('VOUCHERTYPENAME','').strip().lower().startswith('journal')
+            party=v.findtext('PARTYLEDGERNAME','').strip()
+            if is_j and not party:
+                for e in (list(v.findall('ALLLEDGERENTRIES.LIST')) or list(v.findall('LEDGERENTRIES.LIST'))):
+                    if e.findtext('ISPARTYLEDGER','No').strip().lower()=='yes':party=e.findtext('LEDGERNAME','').strip();break
+            if is_j:
+                names_in=[e.findtext('LEDGERNAME','') for e in (list(v.findall('ALLLEDGERENTRIES.LIST')) or list(v.findall('LEDGERENTRIES.LIST')))]
+                if not party or not any((names.get(x.strip().casefold()) in ('cgst','sgst','igst','cess')) or guess_role(x) in ('cgst','sgst','igst','cess') for x in names_in):continue  # not a GST purchase journal: skip quietly
+            gstin=v.findtext('PARTYGSTIN','').strip().upper()
             if not ref or not party:raise ValueError('Supplier invoice reference/party missing')
             if not re.fullmatch(r'\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]',gstin):raise ValueError('Supplier GSTIN missing or invalid format')
             key=(gstin,ref,date)
@@ -54,14 +70,13 @@ def parse_purchases(text, company, period, mapping):
                 if name==party:
                     if total is not None:raise ValueError('Multiple supplier lines need review')
                     total=amount;continue
-                role=names.get(name.casefold())
-                if not role and amount:raise ValueError('Unmapped ledger: '+name)
+                role=names.get(name.casefold()) or guess_role(name)
+                if not role and amount:role='base'   # any other ledger in the voucher is the taxable side
                 if role:parts[role]-=amount
             # Item-invoice purchases carry base allocations inside inventory entries.
             for inv in v.findall('ALLINVENTORYENTRIES.LIST'):
                 for e in inv.findall('ACCOUNTINGALLOCATIONS.LIST'):
                     name=e.findtext('LEDGERNAME','').strip()
-                    if names.get(name.casefold())!='base':raise ValueError('Unmapped inventory purchase ledger: '+name)
                     a=Decimal(e.findtext('AMOUNT','NaN'))
                     if not a.is_finite():raise ValueError('Invalid inventory allocation')
                     parts['base']-=a
