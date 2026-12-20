@@ -44,7 +44,7 @@ def parse_purchases(text, company, period, mapping):
             key=(gstin,ref,date)
             if key in seen:raise ValueError('Duplicate supplier invoice reference')
             seen.add(key);parts={k:Decimal(0) for k in groups};total=None
-            entries=list(v.findall('ALLLEDGERENTRIES.LIST'))+list(v.findall('LEDGERENTRIES.LIST'))
+            entries=list(v.findall('ALLLEDGERENTRIES.LIST')) or list(v.findall('LEDGERENTRIES.LIST'))  # alias tags: count once
             if not entries:raise ValueError('Ledger entries missing')
             for e in entries:
                 name=e.findtext('LEDGERNAME','').strip();rawamount=e.findtext('AMOUNT','').strip()
