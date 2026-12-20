@@ -62,3 +62,12 @@ TALLY NOT CONNECTING ON ANOTHER COMPUTER
   Open_TallySync.bat waits until the connector is really up before opening the page.
   New: Diagnose_Tally.bat - double-click it on the other computer and it prints exactly what is wrong.
   connector.log (same folder) keeps the connector messages when it starts hidden.
+
+
+MIS EXCEL (Dec 2026): the Excel file now has a proper format on every sheet - title, orange header row, borders, red negative numbers,
+  highlighted TOTAL rows, wrapped key points. Totals stay live formulas. Send it with the Share file button (WhatsApp / email / any app on a phone),
+  or download it and attach it. Needs internet once to load the Excel styling library.
+
+PHONE MENU AND HOME SCREEN (Dec 2026)
+  On the phone the left menu is the same as on the computer: tap the menu button (top left) to open it, tap an item to go there, tap outside to close.
+  Add to Home screen: in the phone browser menu choose "Add to Home screen" for a TallySync icon. (Over plain Wi-Fi addresses some phones add a shortcut instead of a full app; it still opens the same page.)

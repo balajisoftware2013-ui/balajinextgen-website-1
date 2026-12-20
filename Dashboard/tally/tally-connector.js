@@ -86,6 +86,9 @@ function relay(req, res, mobile) {
     t.on('error', e => send(res, 502, 'text/plain', 'Cannot reach Tally: ' + e.message)); t.end(body);
   });
 }
+/* app icons + manifest so a phone can "Add to Home screen" */
+const STATIC = { '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'], '/icon-192.png': ['assets/Logos/icon-192.png', 'image/png'], '/icon-512.png': ['assets/Logos/icon-512.png', 'image/png'], '/apple-touch-icon.png': ['assets/Logos/apple-touch-icon.png', 'image/png'] };
+const serveStatic = (url, res) => { const m = STATIC[url]; if (!m) return false; fs.readFile(path.join(__dirname, m[0]), (e, d) => e ? send(res, 404, 'text/plain', 'not found') : send(res, 200, m[1], d)); return true; };
 const servePage = res => { const f = path.join(__dirname, 'tally-sync-pro.html');
   fs.readFile(f, (e, d) => e ? send(res, 404, 'text/plain', 'tally-sync-pro.html must be in the same folder as the connector.') : send(res, 200, 'text/html; charset=utf-8', d)); };
 
@@ -112,6 +115,7 @@ const mainHandler = async (req, res) => {
     if (url === '/mobile/pin') { mob.pin = newPin(); saveMob(); return send(res, 200, 'application/json', JSON.stringify({ ok: true, pin: mob.pin })); }
   }
   if (req.method === 'GET' && (url === '/' || url === '/tally-sync-pro.html')) return servePage(res);
+  if (req.method === 'GET' && serveStatic(url, res)) return;
   send(res, 404, 'text/plain', 'not found');
 };
 if (require.main === module && !process.argv.includes('--diagnose')) {
@@ -131,6 +135,7 @@ function mobHandler(req, res) {
   const url = req.url.split('?')[0];
   if (url === '/ping') return send(res, 200, 'text/plain', 'ok');
   if (req.method === 'GET' && (url === '/' || url === '/tally-sync-pro.html')) return servePage(res);
+  if (req.method === 'GET' && serveStatic(url, res)) return;
   if (url === '/status' || (url === '/raw' && req.method === 'POST')) {
     const k = pinOk(req);
     if (k === 'locked') return send(res, 429, 'text/plain', 'Too many wrong PINs. Wait one minute and try again.');
