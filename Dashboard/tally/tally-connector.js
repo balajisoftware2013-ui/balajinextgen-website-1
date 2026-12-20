@@ -63,7 +63,12 @@ try { mob = Object.assign(mob, JSON.parse(fs.readFileSync(CFG, 'utf8'))); } catc
 const newPin = () => String(crypto.randomInt(0, 1000000)).padStart(6, '0');
 if (!/^\d{6}$/.test(String(mob.pin || ''))) mob.pin = newPin();
 const saveMob = () => { try { fs.writeFileSync(CFG, JSON.stringify({ on: !!mob.on, pin: mob.pin, post: !!mob.post })); } catch (e) {} };
-const lanIPs = () => Object.values(os.networkInterfaces()).flat().filter(i => i && i.family === 'IPv4' && !i.internal).map(i => i.address);
+/* the address a phone should use: real Wi-Fi / LAN first, virtual adapters (VMware, WSL, Hyper-V, VPN) last or hidden */
+const lanIPs = () => { const out = [];
+  Object.entries(os.networkInterfaces()).forEach(([name, list]) => (list || []).forEach(i => { if (!i || i.family !== 'IPv4' || i.internal || /^169\.254\./.test(i.address)) return;
+    const virt = /vethernet|vmware|virtualbox|vbox|wsl|hyper-v|docker|tap|tun|vpn|loopback|bluetooth/i.test(name), rank = (virt ? 20 : 0) + (/^192\.168\./.test(i.address) ? 0 : /^10\./.test(i.address) ? 1 : 2);
+    out.push({ a: i.address, r: rank, virt }); }));
+  out.sort((x, y) => x.r - y.r); const real = out.filter(x => !x.virt); return (real.length ? real : out).map(x => x.a); };
 const isPrivate = a => { a = String(a || '').replace(/^::ffff:/, ''); return a === '::1' || /^127\./.test(a) || /^10\./.test(a) || /^192\.168\./.test(a) || /^172\.(1[6-9]|2\d|3[01])\./.test(a) || /^169\.254\./.test(a) || /^f[cd][0-9a-f]{2}:/i.test(a) || /^fe80:/i.test(a); };
 const isLoop = a => { a = String(a || '').replace(/^::ffff:/, ''); return a === '::1' || /^127\./.test(a); };
 const fails = {};   // ip -> {n, until}
@@ -101,7 +106,7 @@ const mainHandler = async (req, res) => {
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS'); res.setHeader('Access-Control-Allow-Headers', '*'); res.setHeader('Access-Control-Allow-Private-Network', 'true');
   const url = req.url.split('?')[0];
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
-  if (url === '/ping') return send(res, 200, 'text/plain', 'ok');
+  if (url === '/ping') return send(res, 200, 'text/plain', 'ok tallysync');
   if (url === '/status') { const p = await findTally(url.indexOf('full') >= 0 || req.url.indexOf('full') >= 0 || !good); return send(res, 200, 'application/json', JSON.stringify({ connector: true, tally: !!p, port: p, host: good && good.host, running: lastScan.running, listening: lastScan.listening, why: p ? 'ok' : why(), tried: lastScan.tried, node: process.version })); }
   if (url === '/raw' && req.method === 'POST') return relay(req, res, false);
   /* phone access controls: only from this PC itself */
@@ -133,7 +138,7 @@ function mobHandler(req, res) {
   if (!/^(\d{1,3}(\.\d{1,3}){3}|localhost|[a-z0-9-]+\.local)(:\d+)?$/.test(host)) return send(res, 403, 'text/plain', 'Open this page with the computer\'s network address, like http://192.168.1.10:' + MPORT);
   const org = req.headers.origin; if (org && org !== 'http://' + host) return send(res, 403, 'text/plain', 'Forbidden');
   const url = req.url.split('?')[0];
-  if (url === '/ping') return send(res, 200, 'text/plain', 'ok');
+  if (url === '/ping') return send(res, 200, 'text/plain', 'ok tallysync');
   if (req.method === 'GET' && (url === '/' || url === '/tally-sync-pro.html')) return servePage(res);
   if (req.method === 'GET' && serveStatic(url, res)) return;
   if (url === '/status' || (url === '/raw' && req.method === 'POST')) {

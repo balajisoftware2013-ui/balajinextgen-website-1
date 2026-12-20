@@ -71,3 +71,9 @@ MIS EXCEL (Dec 2026): the Excel file now has a proper format on every sheet - ti
 PHONE MENU AND HOME SCREEN (Dec 2026)
   On the phone the left menu is the same as on the computer: tap the menu button (top left) to open it, tap an item to go there, tap outside to close.
   Add to Home screen: in the phone browser menu choose "Add to Home screen" for a TallySync icon. (Over plain Wi-Fi addresses some phones add a shortcut instead of a full app; it still opens the same page.)
+
+PHONE CANNOT CONNECT? (Dec 2026)
+  1) Same Wi-Fi on phone and computer (not guest Wi-Fi, no VPN). 2) On the phone open http://<address>:7071/ping - it must say ok.
+  3) If it does not load: double-click Allow_Phone_Access.bat once on the computer (it opens port 7071 in Windows Firewall for your own network only).
+  4) Use the first address listed under Use on phone (the real Wi-Fi address; virtual adapters are hidden).
+  Open the page by typing the address on the phone - do not use the website link or a saved copy.
