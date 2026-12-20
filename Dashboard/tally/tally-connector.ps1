@@ -10,7 +10,7 @@ while ($l.IsListening) {
   $rs.Headers.Add('Access-Control-Allow-Headers','*'); $rs.Headers.Add('Access-Control-Allow-Private-Network','true')
   try {
     if ($rq.HttpMethod -eq 'OPTIONS') { $rs.StatusCode = 204 }
-    elseif ($rq.Url.AbsolutePath -eq '/ping') { $b=[Text.Encoding]::UTF8.GetBytes('ok'); $rs.OutputStream.Write($b,0,$b.Length) }
+    elseif ($rq.Url.AbsolutePath -eq '/ping') { $b=[Text.Encoding]::UTF8.GetBytes('ok tallysync'); $rs.OutputStream.Write($b,0,$b.Length) }
     elseif ($rq.Url.AbsolutePath -eq '/raw' -and $rq.HttpMethod -eq 'POST') {
       $sr = New-Object IO.StreamReader($rq.InputStream, [Text.Encoding]::UTF8); $body = $sr.ReadToEnd()
       try {
