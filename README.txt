@@ -1,1 +1,1 @@
-Replace matching HTML files only. Keep existing assets and backend. Contact and legacy contract redirect included. Browser and live enquiry tests pending.
+Replace matching root HTML files. Keep assets and Dashboard directories. Index master markup copied to all 15 public pages; login and contract unchanged. Existing page-specific content retained; common footer replaced. Browser and deployment testing not performed. Existing links to pages outside this package are retained.
