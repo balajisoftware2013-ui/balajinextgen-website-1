@@ -1,1 +1,1 @@
-Replace the 15 matching HTML files in the existing website root. Keep assets/branding/balaji-logo.png and all existing assets, Dashboard and backend files. Login preserved unchanged in functionality. Other pages not included in source are not modified. Browser and deployment tests pending.
+Replace matching HTML files only. Keep existing assets and backend. Contact and legacy contract redirect included. Browser and live enquiry tests pending.
