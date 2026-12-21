@@ -1,2 +1,1 @@
-BNX860 session renewal update — staging only.
-Replace only BNX_NEXTGEN_API/bnx-api.js after backup and test on staging website. Existing SQL login still required once per page lifetime; refresh tokens are memory-only. No live writes or printing enabled. No browser or live authentication tests performed. Existing HTML script cache may require hard refresh. Rollback: restore original bnx-api.js.
+Replace the 15 matching HTML files in the existing website root. Keep assets/branding/balaji-logo.png and all existing assets, Dashboard and backend files. Login preserved unchanged in functionality. Other pages not included in source are not modified. Browser and deployment tests pending.
