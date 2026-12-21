@@ -1,0 +1,25 @@
+const fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict');
+const s=fs.readFileSync(require('path').join(__dirname,'../gst.html'),'utf8');
+const seg=(a,b)=>s.slice(s.indexOf(a),s.indexOf(b,s.indexOf(a)));
+const script=id=>s.match(new RegExp('<script id="'+id+'">([\\s\\S]*?)<\\/script>'))[1];
+const calls=[],c={clientId:'A',gstin:'19ABCDE1234F1Z1',tallyCompany:'Test'},storage={};
+const ctx={console,drawGST(){},document:{getElementById(){return null}},localStorage:{getItem:k=>storage[k]||null,setItem:(k,v)=>storage[k]=v},GST:{client:c,page:'dashboard',period:'2026-04',sales:[],books:[],portal2b:[]},G4:{srcOf:k=>k==='sales'?'tally':'files',dirState:'ok',dir:{name:'Test'},scan:async()=>({state:'ok',read:2,errors:1}),capture:async(m,k)=>{calls.push([Array.from(m),Array.from(k)]);}},TL:{state:'ok',verifiedScope:'A|19ABCDE1234F1Z1|Test',probe:async()=>{}},alert(){},confirm(){return true}};
+ctx.window=ctx;vm.createContext(ctx);
+vm.runInContext(seg('function validGstin(v)','function invoice(r)')+'\n'+seg('function totals(list)','function validateDataset(d)')+'\n'+script('bnx-ca-suite-v1')+'\n'+script('bnx-bill-review-v6')+'\n'+script('bnx-invoice-view-v7')+'\n'+seg("(function(){\n'use strict';\nconst round=x=>Math.round(x*100)/100,finite", 'function monthCheck(p)'),ctx);
+const cov=ctx.BNXCoverage,iv=ctx.BNXInvoiceView;
+assert.equal(cov.diff(6848886.8,208478.1),6640408.7); // arithmetic utility
+assert.equal(cov.diff(6834886.8,208478.1),6626408.7);
+assert.equal(cov.diff(100,null),null);assert.equal(cov.diff(100,0),100);
+assert.equal(cov.sum([null,null]),null);assert.equal(cov.sum([null,0]),0);assert.equal(cov.sum([100,null,50]),150);
+assert.equal(cov.net({itc:{oth:{iamt:500}}}),null);
+assert.equal(cov.net({itc:{net:{iamt:0,camt:50,samt:50,csamt:0}}}),100);
+const r=(n,x={})=>({invoiceNo:n,date:'2026-04-01',gstin:c.gstin,name:'Very Long Supplier <test>',total:1180,items:[{taxable:1000,cgst:90,sgst:90,igst:0,cess:0}],...x});
+let a=iv.build([r('A')],[],['2026-04'],.01)[0];assert.equal(a.status,'2B source unconfirmed');assert.equal(a.pt,null);assert.equal(a.td,null);assert.equal(a.bt,1000);
+a=iv.build([r('A')],[r('A')],['2026-04'],.01)[0];assert.equal(a.category,'match');assert.equal(a.td,0);
+let q=iv.make([r('A')],[r('B')],['2026-04'],.01,{fields:iv.allFields});assert.equal(q.records.length,2);assert.equal(iv.pdfPanels(iv.allFields).every(p=>p.length<=9&&p[0].id==='supplier'&&p[1].id==='invoice'&&p[p.length-1].id==='status'),true);
+assert(iv.display(q.records[0],iv.visual(iv.allFields)[0],true).includes('\n'));
+assert(iv.render(q,{size:50,page:0,open:true}).includes('&lt;test&gt;'));assert(iv.render(q,{size:50,page:0,open:true}).includes('>Columns ('));
+assert.equal(iv.make([r('A')],[r('B')],['2026-04'],.01,{q:'B',filter:'matched'}).records.length,0);
+assert(!iv.toggle('bt',false).includes('bt'));assert(iv.preset('bill').includes('bg'));assert(iv.preset('compact').includes('bt'));
+assert(s.includes('if (!G4.dir || G4.scanning'));assert(s.includes("G4.folderImport&&(!f.gstin||!f.period)"));assert(s.includes("Previous")&&s.includes("horizontalPageBreak"));
+(async()=>{let msg=await cov.capture(['2026-04']);assert(msg.includes('2 imported'));assert.deepEqual(calls[0],[['2026-04'],['SALES','CN']]);ctx.TL.verifiedScope='wrong';msg=await cov.capture(['2026-04']);assert(msg.includes('not verified'));assert.equal(calls.length,1);ctx.G4.busy=true;assert((await cov.capture(['2026-04'])).includes('wait'));ctx.G4.busy=false;ctx.G4.scan=async()=>{ctx.GST.client={...c,clientId:'B'};return {state:'ok',read:0,errors:0}};assert((await cov.capture(['2026-04'])).includes('Client changed'));assert.equal(calls.length,1);console.log('PASS: missing-vs-zero, 3B net coverage, exact invoice compact/bill/detail, escaping, PDF partition, selected Tally source, folder and client guards');})().catch(e=>{console.error(e);process.exitCode=1});

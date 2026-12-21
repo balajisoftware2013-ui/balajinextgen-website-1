@@ -4,7 +4,7 @@ const seg=(a,b)=>{const i=h.indexOf(a),j=h.indexOf(b,i);assert(i>=0&&j>i);return
 const G=seg('function validGstin(v)','function invoice(r)');
 const node=(name,gstins)=>({getAttribute:k=>k==='NAME'?name:null,getElementsByTagName:t=>t==='GSTREGISTRATIONNUMBER'?gstins.map(value=>({textContent:value})):[]});
 const d={querySelector:()=>null,getElementsByTagName:t=>t==='COMPANY'?[node('Example Co',['19ABCDE1234F1Z1']),node('Example Co',['19ABCDE1234F1Z1']),node('Multi Co',['19ABCDE1234F1Z1','27ABCDE1234F1Z2']),node('No GSTIN',[])]:[]};
-const ctx=vm.createContext({txt:()=>''});vm.runInContext(G+'\n'+seg('  function parseTallyCompanies(d){','  TL.parseCompanies='),ctx);
+const ctx=vm.createContext({txt:()=>''});vm.runInContext(G+'\n'+seg('  const BNXGSTTAGS=','  function taxUnitXML('),ctx);
 const cs=ctx.parseTallyCompanies(d);assert.equal(cs.length,3);assert.equal(cs[0].gstin,'19ABCDE1234F1Z1');assert.equal(cs[1].gstin,'');assert.equal(cs[1].gstins.length,2);assert.equal(cs[2].gstin,'');assert.throws(()=>ctx.parseTallyCompanies({querySelector:()=>({})}),/readable/);
 assert(h.includes("if(!pick&&matching.length===1)pick=matching[0]"));assert(!h.includes("using ' + pick.name + ' (the only company open)"));assert(h.includes('scopeAt'));assert(h.includes('const key = c.clientId + \'|\' + c.gstin'));
 console.log('PASS: company discovery, distinct registrations, no inferred GSTIN, duplicate company names, guarded company matching');

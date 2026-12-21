@@ -1,0 +1,21 @@
+const fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict');
+const s=fs.readFileSync(require('path').join(__dirname,'../gst.html'),'utf8');
+const seg=(a,b)=>s.slice(s.indexOf(a),s.indexOf(b,s.indexOf(a)));
+const c={clientId:'A',gstin:'19ABCDE1234F1Z1',tallyCompany:'Test'};
+const ctx={console,GSTIN_RE:/\b[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][A-Z0-9]Z[A-Z0-9]\b/,GST:{client:c,period:'2026-04',sales:[],books:[],notes:[]},G4:{srcOf:()=> 'tally'},TL:{state:'ok',verifiedScope:'A|19ABCDE1234F1Z1|Test'},requireClient(){},localStorage:{setItem(){}},document:{getElementById(){return null}},drawGST(){},esc:String,monthCheck:()=>({has:false}),tallyParties:async()=>({}),tallyRelay:async()=>({getElementsByTagName:()=>[{}]}),vchXML(){},parseVouchers(){return ctx.result},purByLedger:async()=>{},inMonth:(r,p)=>(r.sourcePeriod||r.date.slice(0,7))===p,nP:r=>r.sourcePeriod};
+ctx.window=ctx;vm.createContext(ctx);
+vm.runInContext(seg('function bnxRegisterMerge','function wfImportFile')+'\n'+seg('const VAL =','G4.upload3B =')+'\n'+seg('G4.capture = async function (months, kinds)','G4.run = async function'),ctx);
+const row=(n,m)=>({invoiceNo:n,date:m+'-01',gstin:c.gstin,sourcePeriod:m});
+let old=[row('A','2026-04'),row('B','2026-05')];
+let merged=ctx.bnxRegisterMerge(old,[row('C','2026-04')]);assert.deepEqual(Array.from(merged.rows,r=>r.invoiceNo),['B','C']);assert.equal(merged.replace,1);assert.throws(()=>ctx.bnxRegisterMerge(old,[]));
+let f=ctx.parse3BTokens('Eligible ITC (1) Import of goods (2) Import of services 7.00 0.00 0.00 0.00 C. Net ITC Available D. Other Details 1.00 2.00 3.00 4.00'.split(' '));
+assert.equal(f.itc.impg,null);assert.equal(f.itc.imps.iamt,7);assert.equal(f.itc.net,null);
+(async()=>{
+ ctx.GST.sales=old.slice();ctx.result={rows:[],issues:[]};assert.equal((await ctx.G4.capture(['2026-04'],['SALES'])).state,'review');assert.equal(ctx.GST.sales.length,2);
+ ctx.result={rows:[row('C','2026-04'),row('C','2026-04')],issues:[]};assert.equal((await ctx.G4.capture(['2026-04'],['SALES'])).state,'review');assert.equal(ctx.GST.sales[0].invoiceNo,'A');
+ ctx.result={rows:[row('D','2026-04')],issues:[{error:'unread voucher'}]};assert.equal((await ctx.G4.capture(['2026-04'],['SALES'])).state,'review');assert.equal(ctx.GST.sales[0].invoiceNo,'A');
+ ctx.result={rows:[row('E','2026-04')],issues:[]};assert.equal((await ctx.G4.capture(['2026-04'],['SALES'])).state,'ok');assert.deepEqual(Array.from(ctx.GST.sales,r=>r.invoiceNo),['B','E']);
+ const yrctx={console,GST:{period:'2026-12'},G4:{rpFrom:'2019-04',rpTo:'2026-12',historyMode:true},WF:{},document:{getElementById(){return null}},drawGST(){},sessionStorage:{getItem(){return null},setItem(){}},addEventListener(){}};yrctx.window=yrctx;vm.createContext(yrctx);vm.runInContext(seg('const fyOf =','const nP =')+'\n'+s.match(/<script id="bnx-year-v8">([\s\S]*?)<\/script>/)[1],yrctx);
+ assert.equal(yrctx.BNXYear.monthForYear(2017,'2027-02'),'2018-02');assert.equal(yrctx.BNXYear.monthForYear(2017,'2026-12'),'2017-12');assert.equal(yrctx.BNXYear.select(2017),true);assert.equal(yrctx.GST.period,'2017-12');assert.equal(yrctx.G4.historyMode,false);assert.equal(yrctx.G4.rpFrom,null);assert.equal(yrctx.BNXYear.setPeriod('2016-04'),false);assert.equal(yrctx.BNXYear.setPeriod('2017-13'),false);
+ console.log('PASS: monthly replacement, empty/duplicate/hard-error Tally retention, PDF missing row isolation, FY switch and Jan–Mar boundary');
+})().catch(e=>{console.error(e);process.exitCode=1});
