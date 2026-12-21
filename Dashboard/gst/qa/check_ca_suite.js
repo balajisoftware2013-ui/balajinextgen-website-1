@@ -29,6 +29,10 @@ const nil={sales:[],books:[],portal2b:[]};sign.signoff.fingerprint=ca.fingerprin
 assert.equal(ca.statusOf(nil,'2026-12',[],sign).complete,false);sign.signoff.note='Nil evidence reference';assert.equal(ca.statusOf(nil,'2026-12',[],sign).complete,true);
 assert.equal(ca.sourceRows({books:[r('C',{sourcePeriod:'2026-11'})]},'books','2026-12').length,0);
 assert(ca.toCSV([['=1+1','@x','-text',-2]]).includes('"\'=1+1","\'@x","\'-text","-2"'));
+const supRows=ca.compare([r('A'),r('B',{date:'2025-02-01'})],[r('A'),r('C',{date:'2025-02-01'})]);const sp=ca.supplierSummary(supRows,'2026-12');
+assert.equal(sp.length,1);assert.equal(sp[0].matched,1);assert.equal(sp[0].bookOnly,1);assert.equal(sp[0].portalOnly,1);assert.equal(sp[0].earlierFY,2);assert.equal(sp[0].diff.cgst,0);
+assert.equal(ca.supplierSummary([one([r('X',{items:[{taxable:'x'}]})],[])],'2026-12')[0].invalid,true);
+console.log('PASS: supplier-wise counts, tax-head rollup, earlier-FY flag and invalid-source blocking');
 console.log('PASS: tax-head-only mismatch, paise tolerance, duplicates, missing/date/invalid source, source-change invalidation, nil confirmation, CSV formula safety');
 const storage=new Map(),pay={PLANS:{monthly:{},quarterly:{},yearly:{}},jget:(k,d)=>storage.has(k)?JSON.parse(storage.get(k)):d,localStorage:{setItem:(k,v)=>storage.set(k,v),getItem:k=>storage.get(k)},isAdmin:()=>false};vm.createContext(pay);
 vm.runInContext(seg("  var PAY_KEY='bnx_gst_pay_requests';","  function openUser(what,focusCoupon){"),pay);
