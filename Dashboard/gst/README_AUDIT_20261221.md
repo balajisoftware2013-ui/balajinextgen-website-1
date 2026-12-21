@@ -49,3 +49,11 @@ The tests use synthetic records and simulated DOM/storage, not actual browser UI
 - Review the original service's client-side coupon/licence/authentication controls separately for server-side enforcement before commercial release. A UI gate is not a secure authorization boundary.
 
 Business returns and tax calculations in the original package were not independently certified; this is a frontend audit and targeted stability fix. GST preparation outputs remain workpapers pending review and applicable portal verification.
+
+## Sidebar V2 — left-side Show / Hide control
+- The only sidebar control is permanently in the top-left global header, separate from the scrolling status indicators. It reads **Hide sidebar** when open and **Show sidebar** when closed.
+- On desktop the sidebar is removed from layout entirely when hidden; reopen with the same button. Desktop preference and navigation scroll position are retained.
+- On mobile the drawer and overlay are contained beneath the global header, keeping the switch reachable. Click outside, select a page, press Escape, or tap the switch again to close. Main content is inert while the drawer is open.
+- Dashboard and routine return work are prioritized above help and setup; less frequently used groups start collapsed, but existing saved group preferences are retained.
+- No backend or business logic changed in V2. The focused controller simulation, backup and reconciliation regressions, all 36 inline scripts and combined syntax, plus layout structure/duplicate-ID checks passed. Full browser rendering is still unavailable in this execution environment.
+- Extract the full ZIP to a normal folder, rather than opening the HTML directly inside the ZIP preview or a temporary extraction. Replace the existing website's gst.html, retaining its original directory placement so relative ERP configuration and assets resolve.
