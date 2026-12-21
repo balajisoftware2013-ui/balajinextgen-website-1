@@ -3,9 +3,9 @@
 // on desktop and mobile. Data calls (fetch to your GAS Web App URL) always
 // go to the network — only the app shell itself is cached.
 
-const CACHE_NAME = 'balaji-service360-v1';
+const CACHE_NAME = 'balaji-service360-v2';
 const APP_SHELL = [
-  './service-connect-hub.html',
+  './balajiservice360.html',
   './manifest.json',
   './icon-192.png',
   './icon-512.png'
@@ -21,7 +21,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      Promise.all(keys.filter((k) => k.startsWith("balaji-service360-") && k !== CACHE_NAME).map((k) => caches.delete(k)))
     )
   );
   self.clients.claim();
@@ -30,6 +30,7 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   // Never cache API calls — always hit the network for live data
+  if (!APP_SHELL.some(path => new URL(path, self.location.href).pathname === url.pathname)) return;
   if (event.request.method !== 'GET' || url.origin !== self.location.origin) return;
 
   event.respondWith(
