@@ -36,9 +36,10 @@ function tallyRunning() { return new Promise(res => exec('tasklist /FI "IMAGENAM
 
 async function status() {
   const open = []; for (const p of PORTS) if (await listening(p)) open.push(p);
-  let replied = false, port = null;
-  for (const p of open) { try { const t = await tallyPost(p, LIST, 6000); if (/<ENVELOPE|<RESPONSE|<COLLECTION/.test(t)) { replied = true; port = p; break; } } catch (e) {} }
-  const out = { ok: true, listening: open, port, tally: replied };
+  let replied = false, port = null, withCo = false;
+  /* Several ports can answer (for example 9000 and 9999). Prefer the one that actually has a company open, and remember it. */
+  for (const p of open) { try { const t = await tallyPost(p, LIST, 6000); if (/<ENVELOPE|<RESPONSE|<COLLECTION/.test(t)) { if (!replied) { replied = true; port = p; } if (/<COMPANY[^>]*NAME="[^"]+"|<NAME[^>]*>[^<]+<\/NAME>/.test(t)) { port = p; withCo = true; good = p; break; } } } catch (e) {} }
+  const out = { ok: true, listening: open, port, tally: replied, company: withCo };
   if (!replied && !open.length) out.why = (await tallyRunning()) ? 'no_port' : 'not_running';
   return out;
 }
