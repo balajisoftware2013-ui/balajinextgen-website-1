@@ -3,7 +3,7 @@
 // on desktop and mobile. Data calls (fetch to your GAS Web App URL) always
 // go to the network — only the app shell itself is cached.
 
-const CACHE_NAME = 'balaji-service360-v2';
+const CACHE_NAME = 'balaji-service360-v3';
 const APP_SHELL = [
   './balajiservice360.html',
   './manifest.json',

@@ -1,5 +1,5 @@
 /* Service ONE app shell cache. Never touches the live data server (script.google.com). */
-var V = 'service-one-v4', SHELL = ['./service-one.html', './service-one.webmanifest', './bnx-icon-192.png', './bnx-icon-512.png'];
+var V = 'service-one-v5', SHELL = ['./service-one.html', './service-one.webmanifest', './bnx-icon-192.png', './bnx-icon-512.png'];
 self.addEventListener('install', function (e) { e.waitUntil(caches.open(V).then(function (c) { return Promise.all(SHELL.map(function (u) { return c.add(u).catch(function () {}); })); }).then(function () { return self.skipWaiting(); })); });
 self.addEventListener('activate', function (e) { e.waitUntil(caches.keys().then(function (k) { return Promise.all(k.filter(function (n) { return n !== V; }).map(function (n) { return caches.delete(n); })); }).then(function () { return self.clients.claim(); })); });
 self.addEventListener('fetch', function (e) {
