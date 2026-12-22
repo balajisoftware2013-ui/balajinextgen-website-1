@@ -1,0 +1,1 @@
+V1.5 UI update. Extract fully. Run npm install, npx cap sync android, npx cap open android. Existing backend unchanged. Rebuild APK. Test login and downloads on device.
