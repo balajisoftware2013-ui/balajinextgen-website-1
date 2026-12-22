@@ -1,0 +1,1 @@
+Visual theme update only. Existing application ID, launcher assets and JavaScript functionality preserved. Cloudflare login not integrated in this version. Extract to a new folder, run BUILD_V1_3.bat, then build APK in Android Studio. Existing app update requires same signing key. Build and device testing required.
