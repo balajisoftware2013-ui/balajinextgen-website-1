@@ -1,44 +1,60 @@
 // Smart TallySync connector: serves the app on http://127.0.0.1:7070 and talks to Tally (port 9000 etc.)
 const http = require('http'), fs = require('fs'), path = require('path'), net = require('net');
 const { exec } = require('child_process');
-const APP_PORTS = [7070, 17070, 27070, 37070], HTML = path.join(__dirname, 'tally-sync-pro.html');
+const APP_PORTS = [17070, 27070, 37070, 7070], HTML = path.join(__dirname, 'tally-sync-pro.html');
 const PORTS = [9000, 9001, 9002, 9010, 9999, 8000, 8080];
 let good = null, PORT = APP_PORTS[0];   // Windows sometimes reserves 7070, so the next free one is used
 
 const LIST = '<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>List of Companies</ID></HEADER><BODY><DESC><STATICVARIABLES><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES><TDL><TDLMESSAGE><COLLECTION NAME="List of Companies" ISMODIFY="No"><TYPE>Company</TYPE><FETCH>Name</FETCH></COLLECTION></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>';
 
+const run = c => new Promise(res => exec(c, { windowsHide: true }, (e, o) => res(o || '')));
+const hostOf = {};   // port -> 127.0.0.1 or ::1
+async function candidates() {
+  const own = [];
+  if (process.platform === 'win32') {
+    const pids = (await run('tasklist /FO CSV /NH')).split('\n').filter(l => /^"tally[^"]*\.exe"/i.test(l)).map(l => l.split('","')[1]);
+    for (const l of (await run('netstat -ano')).split('\n')) {
+      const f = l.trim().split(/\s+/);   // TCP local remote LISTENING pid
+      if (f[0] === 'TCP' && /:0$/.test(f[2]) && pids.includes(f[4])) own.push(+f[1].slice(f[1].lastIndexOf(':') + 1));
+    }
+  }
+  return [...new Set([...own, ...PORTS])];
+}
 function decode(buf) {
   if (buf.length > 1 && buf[0] === 0xFF && buf[1] === 0xFE) return buf.slice(2).toString('utf16le');
   return buf.toString('utf8');
 }
 function tallyPost(port, body, ms) {
   return new Promise((res, rej) => {
-    const r = http.request({ host: '127.0.0.1', port, method: 'POST', path: '/', headers: { 'Content-Type': 'text/xml', 'Content-Length': Buffer.byteLength(body) }, timeout: ms || 30000 }, resp => {
+    const r = http.request({ host: hostOf[port] || '127.0.0.1', port, method: 'POST', path: '/', headers: { 'Content-Type': 'text/xml', 'Content-Length': Buffer.byteLength(body) }, timeout: ms || 30000 }, resp => {
       const c = []; resp.on('data', d => c.push(d)); resp.on('end', () => res(decode(Buffer.concat(c))));
     });
     r.on('timeout', () => r.destroy(new Error('Tally did not answer in time')));
     r.on('error', rej); r.end(body);
   });
 }
-function listening(port) {
-  return new Promise(res => { const s = net.connect({ host: '127.0.0.1', port, timeout: 800 }); s.on('connect', () => { s.destroy(); res(true) }); s.on('timeout', () => { s.destroy(); res(false) }); s.on('error', () => res(false)); });
+function open1(host, port) {
+  return new Promise(res => { const s = net.connect({ host, port, timeout: 800 }); s.on('connect', () => { s.destroy(); res(true) }); s.on('timeout', () => { s.destroy(); res(false) }); s.on('error', () => res(false)); });
 }
+async function listening(port) {
+  for (const h of ['127.0.0.1', '::1']) if (await open1(h, port)) { hostOf[port] = h; return true; }
+  return false;
+}
+// Another program may sit on port 9000, so accept only a Tally-style XML reply.
+const isTally = t => /<ENVELOPE|<RESPONSE|<COLLECTION/.test(t);
 async function forward(body, ms) {
-  const order = good ? [good, ...PORTS.filter(p => p !== good)] : PORTS;
-  let last;
-  for (const p of order) {
-    if (!(await listening(p))) continue;
-    try { const t = await tallyPost(p, body, ms); good = p; return t; } catch (e) { last = e; }
-  }
-  throw last || new Error('Tally is not listening on port 9000. In Tally: F1 > Settings > Connectivity > Client/Server: act as Both, port 9000.');
+  if (!good || !(await listening(good))) { good = null; await status(); }
+  if (!good) throw new Error('Tally not found. In Tally: F1 > Settings > Connectivity > Client/Server: act as Both, port 9000, then restart Tally.');
+  return tallyPost(good, body, ms);
 }
 function tallyRunning() { return new Promise(res => exec('tasklist /FI "IMAGENAME eq tally*"', (e, o) => res(/tally/i.test(o || '')))); }
 
 async function status() {
-  const open = []; for (const p of PORTS) if (await listening(p)) open.push(p);
+  const open = []; for (const p of await candidates()) if (await listening(p)) open.push(p);
   let replied = false, port = null, withCo = false;
   /* Several ports can answer (for example 9000 and 9999). Prefer the one that actually has a company open, and remember it. */
-  for (const p of open) { try { const t = await tallyPost(p, LIST, 6000); if (/<ENVELOPE|<RESPONSE|<COLLECTION/.test(t)) { if (!replied) { replied = true; port = p; } if (/<COMPANY[^>]*NAME="[^"]+"|<NAME[^>]*>[^<]+<\/NAME>/.test(t)) { port = p; withCo = true; good = p; break; } } } catch (e) {} }
+  for (const p of open) { try { const t = await tallyPost(p, LIST, 6000); if (isTally(t)) { good = good || p; if (!replied) { replied = true; port = p; } if (/<COMPANY[^>]*NAME="[^"]+"|<NAME[^>]*>[^<]+<\/NAME>/.test(t)) { port = p; withCo = true; good = p; break; } } } catch (e) {} }
+  good = port;
   const out = { ok: true, listening: open, port, tally: replied, company: withCo };
   if (!replied && !open.length) out.why = (await tallyRunning()) ? 'no_port' : 'not_running';
   return out;
