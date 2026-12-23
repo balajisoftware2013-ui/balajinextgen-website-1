@@ -1,6 +1,6 @@
-/* BNX841: unified authenticated staging API. Writes deliberately disabled. */
+/* BNX1271: Firebase sign-in + D1 test Worker, read only. Writes deliberately disabled. */
 (function(W){'use strict';
-const base='https://balaji-nextgen-api.balajisoftware2013.workers.dev';
+const base='https://balaji-nextgen-d1-staging.balajisoftware2013.workers.dev';
 let token='';
 let expiresAt=0;
 let refreshToken='', refreshJob=null;
@@ -9,19 +9,18 @@ function binding(){try{const session=localStorage.getItem('ERP_SESSION'),client=
 function persist(){try{const b=binding();if(b&&token&&refreshToken)sessionStorage.setItem(sessionKey,JSON.stringify({binding:b,token,refreshToken,expiresAt}));else sessionStorage.removeItem(sessionKey);}catch(e){}}
 function restore(){try{const x=JSON.parse(sessionStorage.getItem(sessionKey)||'null');if(x&&binding()&&x.binding===binding()&&x.refreshToken&&typeof x.token==='string'){token=x.token;refreshToken=x.refreshToken;expiresAt=Number(x.expiresAt)||0;}else sessionStorage.removeItem(sessionKey);}catch(e){}}
 
-const authBase='https://pezyhjheqznkmrqblwgl.supabase.co/auth/v1/token';
-const authKey='sb_publishable_Aj-OrZZWsYM8DOekAY2R2g_3qNOsh5Y';
+const firebaseKey='AIzaSyCCmClP7Cyp4QLu_rDEUjGHhE5L2IAvPkk';
 async function renew(){
  if(!refreshToken)throw Error('SQL sign-in required');
  if(refreshJob)return refreshJob;
  const epoch=generation, old=refreshToken;
  const c=new AbortController(), timer=setTimeout(()=>c.abort(),15000);
  const job=(async()=>{try{
- const r=await fetch(authBase+'?grant_type=refresh_token',{method:'POST',headers:{apikey:authKey,'Content-Type':'application/json'},body:JSON.stringify({refresh_token:old}),signal:c.signal,credentials:'omit',cache:'no-store'});
+ const r=await fetch('https://securetoken.googleapis.com/v1/token?key='+firebaseKey,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({grant_type:'refresh_token',refresh_token:old}).toString(),signal:c.signal,credentials:'omit',cache:'no-store'});
  const j=await r.json();if(epoch!==generation)throw Error('SESSION_CHANGED');
- if(!r.ok||!j.access_token||!j.refresh_token){if(r.status===400||r.status===401)W.BNX825.logout();throw Error('SQL session renewal failed');}
+ if(!r.ok||!j.id_token||!j.refresh_token){if(r.status===400||r.status===401)W.BNX825.logout();throw Error('SQL session renewal failed');}
  const exp=Number(j.expires_in);if(!Number.isFinite(exp)||exp<=0)throw Error('Invalid session expiry');
- token=j.access_token;refreshToken=j.refresh_token;expiresAt=Date.now()+exp*1000;persist();
+ token=j.id_token;refreshToken=j.refresh_token;expiresAt=Date.now()+exp*1000;persist();
  }finally{clearTimeout(timer);}})();
  refreshJob=job;try{return await job;}finally{if(refreshJob===job)refreshJob=null;}
 }
@@ -32,10 +31,10 @@ function validToken(){return !!token && Date.now()<expiresAt;}
    const epoch=generation;
    const c=new AbortController(),t=setTimeout(()=>c.abort(),15000);
    try {
-     const r=await fetch('https://pezyhjheqznkmrqblwgl.supabase.co/auth/v1/token?grant_type=password',{method:'POST',headers:{apikey:'sb_publishable_Aj-OrZZWsYM8DOekAY2R2g_3qNOsh5Y','Content-Type':'application/json'},body:JSON.stringify({email,password}),signal:c.signal,credentials:'omit',cache:'no-store'});
-     const j=await r.json(); if(!r.ok||!j.access_token)throw Error('Supabase login failed');
+     const r=await fetch('https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key='+firebaseKey,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password,returnSecureToken:true}),signal:c.signal,credentials:'omit',cache:'no-store'});
+     const j=await r.json(); if(!r.ok||!j.idToken)throw Error('Firebase login failed');
      if(epoch!==generation)throw Error('SESSION_CHANGED');
-     W.BNX825.setToken(j.access_token); refreshToken=j.refresh_token||''; const active=generation;
+     W.BNX825.setToken(j.idToken); refreshToken=j.refreshToken||''; const active=generation;
      try {const result=await W.BNX825.bootstrap(client);if(active!==generation)throw Error('SESSION_CHANGED');persist();return result;}catch(e){if(active===generation)W.BNX825.logout();throw e;}
    }finally{clearTimeout(t);}
  }
@@ -77,7 +76,7 @@ async function stagingWrite(action,client,location,requestId,payload){
 }
 function write(){return Promise.reject(Error('LIVE_POS_SQL_ROUTING_NOT_ACTIVATED'));}
 function status(){return {version:'BNX861_SESSION_V3',sqlConnected:validToken()||!!refreshToken,writesEnabled:false,pendingRequests:pending.size,sessionGeneration:generation};}
-W.BNX825=W.BNX818=W.BNX815=W.BNX814=W.BNX813=W.BNX812=Object.freeze({version:"BNX861_SESSION_V3",status,requestId:()=>"BNX841-"+crypto.randomUUID(),login,connected:()=>validToken()||!!refreshToken,history(client,location,from,to,limit=100,offset=0){return read("GET_HISTORY_BILLS",client,location,{from_date:from,to_date:to,limit,offset});},setToken(v){if(!/^[\w-]+\.[\w-]+\.[\w-]+$/.test(v))throw Error('Valid Supabase access token required');const claims=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(v.split('.')[1].replace(/-/g,'+').replace(/_/g,'/').padEnd(Math.ceil(v.split('.')[1].length/4)*4,'=')),c=>c.charCodeAt(0)))); if(!Number.isFinite(claims.exp)||claims.exp*1000<=Date.now())throw Error('SQL session expired'); refreshToken='';refreshJob=null;expiresAt=claims.exp*1000;token=v;generation++;pending.clear();masters.clear();},logout(){try{sessionStorage.removeItem(sessionKey);}catch(e){}token='';refreshToken='';refreshJob=null;expiresAt=0;generation++;pending.clear();masters.clear();},health:()=>call('/health'),bootstrap,read,write,stagingWrite,printers:(client,location='LOC00001')=>call('/api/v1/print-settings?client_id='+encodeURIComponent(client)+'&location_id='+encodeURIComponent(location))});
+W.BNX825=W.BNX818=W.BNX815=W.BNX814=W.BNX813=W.BNX812=Object.freeze({version:"BNX861_SESSION_V3",status,requestId:()=>"BNX841-"+crypto.randomUUID(),login,connected:()=>validToken()||!!refreshToken,history(client,location,from,to,limit=100,offset=0){return read("GET_HISTORY_BILLS",client,location,{from_date:from,to_date:to,limit,offset});},setToken(v){if(!/^[\w-]+\.[\w-]+\.[\w-]+$/.test(v))throw Error('Valid Firebase ID token required');const claims=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(v.split('.')[1].replace(/-/g,'+').replace(/_/g,'/').padEnd(Math.ceil(v.split('.')[1].length/4)*4,'=')),c=>c.charCodeAt(0)))); if(!Number.isFinite(claims.exp)||claims.exp*1000<=Date.now())throw Error('SQL session expired'); refreshToken='';refreshJob=null;expiresAt=claims.exp*1000;token=v;generation++;pending.clear();masters.clear();},logout(){try{sessionStorage.removeItem(sessionKey);}catch(e){}token='';refreshToken='';refreshJob=null;expiresAt=0;generation++;pending.clear();masters.clear();},health:()=>call('/health'),bootstrap,read,write,stagingWrite,printers:(client,location='LOC00001')=>call('/api/v1/print-settings?client_id='+encodeURIComponent(client)+'&location_id='+encodeURIComponent(location))});
 restore();
 W.addEventListener("storage",e=>{if(e.key===null||["ERP_SESSION","ERP_CLIENT","ERP_EXPIRY","ERP_USER","ERP_ROLE"].includes(e.key))W.BNX825.logout();});
 })(window);
