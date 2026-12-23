@@ -1,0 +1,1 @@
+Upload BNX1253 folder to www.balajinextgen.in. Open /BNX1253/login.html. Enter existing Firebase Web API key and credentials. If verification email is sent, open inbox and click verification link, then sign in again. Upload only the JSON report. No database writes. MFA unsupported.
