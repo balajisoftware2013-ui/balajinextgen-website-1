@@ -1,0 +1,1 @@
+CREATE TABLE IF NOT EXISTS lms_accounts (id TEXT PRIMARY KEY,name TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN ('teacher','student')),token_hash TEXT NOT NULL UNIQUE,status TEXT NOT NULL CHECK(status IN ('active','revoked')),created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);

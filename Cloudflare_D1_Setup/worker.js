@@ -13,6 +13,7 @@ export default {
     });
     try {
       if (request.method === 'OPTIONS') return reply({ok:true});
+      if (url.pathname.startsWith('/lms/')) return await lms(request,env,url,reply);
       if (url.pathname.startsWith('/faculty/')) {
         const admin = !!env.ADMIN_KEY && request.headers.get('Authorization') === 'Bearer ' + env.ADMIN_KEY;
         const route = url.pathname.split('/').pop();
@@ -64,3 +65,20 @@ export default {
     }
   }
 };
+
+const LMS_MODULES={admin:['Courses','Batches','Live classes','Study materials','Examinations','Fees','Reports','Certificates','Notifications'],teacher:['Assigned classes','Lessons','Assignments','Attendance','Student doubts','Performance'],student:['My learning','Live classes','Recorded classes','Study materials','Tests','Doubts','Performance','Schedule','Certificates','Notifications','Bookmarks','Profile']};
+async function lmsHash(t){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(t))),x=>x.toString(16).padStart(2,'0')).join('')}
+async function lms(request,env,url,reply){
+ const token=(request.headers.get('Authorization')||'').replace(/^Bearer /,'');if(!token)return reply({ok:false},401);
+ let role=env.ADMIN_KEY&&token===env.ADMIN_KEY?'admin':null;
+ if(!role){const u=await env.DB.prepare("SELECT role FROM lms_accounts WHERE token_hash=? AND status='active'").bind(await lmsHash(token)).first();role=u?.role;}
+ if(!role||!LMS_MODULES[role])return reply({ok:false},401);
+ const route=url.pathname.split('/').pop();
+ if(route==='me'&&request.method==='GET')return reply({ok:true,role,modules:LMS_MODULES[role]});
+ if(role!=='admin')return reply({ok:false},403);
+ if(route==='accounts'&&request.method==='GET'){const {results}=await env.DB.prepare('SELECT id,name,role,status FROM lms_accounts ORDER BY created_at DESC LIMIT 500').all();return reply({ok:true,accounts:results});}
+ if(request.method!=='POST')return reply({ok:false},405);
+ const raw=await request.text();if(raw.length>4096)return reply({ok:false},413);const d=JSON.parse(raw);
+ if(route==='create'){const name=String(d.name||'').trim();if(!name||name.length>120||!['teacher','student'].includes(d.role))return reply({ok:false},400);const t=crypto.randomUUID()+crypto.randomUUID();await env.DB.prepare("INSERT INTO lms_accounts(id,name,role,token_hash,status) VALUES(?,?,?,?,'active')").bind(crypto.randomUUID(),name,d.role,await lmsHash(t)).run();return reply({ok:true,token:t});}
+ if(route==='revoke'){await env.DB.prepare("UPDATE lms_accounts SET status='revoked' WHERE id=?").bind(String(d.id||'')).run();return reply({ok:true});}return reply({ok:false},404);
+}
