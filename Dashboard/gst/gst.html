@@ -2152,7 +2152,7 @@ async function importOne(file) {
   const fg = (name.toUpperCase().match(/\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]/) || [''])[0];
   if (fg && GST.client && fg !== GST.client.gstin) throw Error('SKIP: file of GSTIN ' + fg + ' (other client)');
   if (/\.zip$/.test(low)) return importZip(file);
-  if (/\.xlsx?$/.test(low)) { const r1 = window.importR1Excel ? await window.importR1Excel(file) : null; return r1 || import2BExcel(file); }
+  if (/\.xlsx?$/.test(low)) { const r1 = window.importR1Excel ? await window.importR1Excel(file) : null; return r1 || (window.bnxRegisterExcel && await window.bnxRegisterExcel(file)) || import2BExcel(file); }
   if (/\.json$/.test(low)) {
     const d = JSON.parse(await file.text()), kind = kindOfJson(d);
     if (!kind) throw Error(d && d.client ? 'workpaper / backup — use Import JSON' : 'not a GSTR-1, GSTR-3B or GSTR-2B JSON');
@@ -2163,7 +2163,8 @@ async function importOne(file) {
   if (/\.pdf$/.test(low)) { const toks = await pdfTokens(await file.arrayBuffer()), kind = kindOfPdf(toks.join(' ')); if (!kind) throw Error('not a GSTR-1 or GSTR-3B PDF');
     return storeReturn(kind, kind === '3B' ? parse3BTokens(toks) : parseR1Tokens(toks), name).replace(/^✓ [^→]+→ /, ''); }
   if (/\.csv$/.test(low)) {
-    const kind = /sale|outward|gstr-?1\b|r1/i.test(name) ? 'sales' : /purch|book|inward|itc/i.test(name) ? 'books' : '';
+    const kindOf = s => /sale|outward|gstr?[-_ ]?1(?!\d)|r1/i.test(s) ? 'sales' : /purch|book|inward|itc/i.test(s) ? 'books' : '';
+    const kind = kindOf(name) || kindOf(file.bnxDir || '');   /* file name first, then the folder it is in */
     if (!kind) throw Error('CSV name must contain "sales" or "purchase"');
     const list = wfCSVInvoices(parseCSV(await file.text())); validateDataset({ client: GST.client, [kind]: list });
     const months = new Set(list.map(isoMonth)); GST[kind] = GST[kind].filter(r => !months.has(isoMonth(r))).concat(list);
@@ -2244,14 +2245,14 @@ const dirKey = () => 'dir_' + (GST.client ? GST.client.clientId + '_' + GST.clie
 G4.dir = null; G4.dirState = 'none'; G4.files = []; G4.fsOk = !!window.showDirectoryPicker;
 async function listFiles(dir, path, out, depth) {
   for await (const [name, h] of dir.entries()) {
-    if (h.kind === 'file' && /\.(json|pdf|csv|xlsx|xls|zip)$/i.test(name) && looksGst(name)) out.push({ h, path: path + name });
-    else if (h.kind === 'directory' && depth < 2 && name !== 'Balaji_GST_Exports' && !name.startsWith('.')) await listFiles(h, path + name + '/', out, depth + 1);
+    if (h.kind === 'file' && /\.(json|pdf|csv|xlsx|xls|zip)$/i.test(name) && (looksGst(name) || looksGst(path.replace(/\//g, ' ')))) out.push({ h, path: path + name });
+    else if (h.kind === 'directory' && depth < 6 && name !== 'Balaji_GST_Exports' && !name.startsWith('.')) await listFiles(h, path + name + '/', out, depth + 1);
   } return out;
 }
 G4.scan = async function (manual) {
   if (!G4.dir || G4.scanning || G4.switchingClient || !GST.client) return; G4.scanning = true; let fresh = [];
   try { const list = await listFiles(G4.dir, '', [], 0), files = [];
-    for (const x of list) { const f = await x.h.getFile(); files.push({ file: f, name: x.path, fp: x.path + '|' + f.size + '|' + f.lastModified }); }
+    for (const x of list) { const f = await x.h.getFile(); f.bnxDir = x.path.slice(0, -f.name.length); files.push({ file: f, name: x.path, fp: x.path + '|' + f.size + '|' + f.lastModified }); }
     G4.files = files.sort((a, b) => b.file.lastModified - a.file.lastModified);
     fresh = files.filter(x => !GST.importedFiles[x.fp]).sort((a, b) => a.file.lastModified - b.file.lastModified).map(x => Object.assign(x, { auto: true }));
     G4.lastScan = new Date(); G4.scanErr = '';
@@ -2654,6 +2655,43 @@ drawGST();
   const rows = (wb, name) => { const sh = wb.SheetNames.find(n => n.trim().toUpperCase() === name); return sh ? XLSX.utils.sheet_to_json(wb.Sheets[sh], { header: 1, raw: true, defval: '' }) : null; };
 
   /* GSTR-2B Excel downloaded from gst.gov.in (Returns › GSTR-2B › Generate Excel file to download) */
+/* Sales / purchase register in Excel, picked by the file name or the folder name. Returns null for any other workbook. */
+window.bnxRegisterExcel = async function (file) {
+  const kindOf = s => /sale|outward/i.test(s) ? 'sales' : /purch|book|inward|itc/i.test(s) ? 'books' : '';
+  const kind = kindOf(file.name) || kindOf(file.bnxDir || ''); if (!kind) return null;
+  const X = await loadXlsx(), wb = X.read(await file.arrayBuffer(), { type: 'array' });
+  const tabs = wb.SheetNames.map(n => n.trim().toUpperCase()); if (tabs.includes('B2B') && tabs.some(n => /READ ?ME|ITC AVAILABLE/.test(n))) return null;   /* portal 2B */
+  const norm = s => String(s).toLowerCase().replace(/[^a-z]/g, '');
+  const COL = { invoiceNo: ['invoicenumber', 'invoiceno', 'billno', 'billnumber', 'voucherno', 'vchno', 'supplierinvoiceno'], date: ['invoicedate', 'billdate', 'voucherdate', 'date'],
+    gstin: ['gstin', 'gstinuin', 'partygstin', 'suppliergstin', 'customergstin', 'gstno', 'gstnumber'], name: ['partyname', 'suppliername', 'customername', 'particulars', 'party', 'supplier', 'customer', 'name'],
+    taxable: ['taxablevalue', 'taxableamount', 'taxable'], cgst: ['cgst', 'cgstamount', 'centraltax'], sgst: ['sgst', 'sgstamount', 'sgstutgst', 'statetax'], igst: ['igst', 'igstamount', 'integratedtax'], cess: ['cess', 'cessamount'],
+    total: ['total', 'invoicevalue', 'invoiceamount', 'totalamount', 'grosstotal', 'billamount'], pos: ['pos', 'placeofsupply'] };
+  let grid, head = -1, at = {};
+  for (const sn of wb.SheetNames) { grid = X.utils.sheet_to_json(wb.Sheets[sn], { header: 1, raw: true, defval: '' });
+    head = grid.slice(0, 25).findIndex(r => { const c = r.map(norm); return ['invoiceNo', 'date', 'taxable'].every(k => COL[k].some(a => c.includes(a))); });
+    if (head >= 0) break; }
+  if (head < 0) throw Error('Excel needs the columns Invoice Number, Invoice Date and Taxable Value');
+  const cells = grid[head].map(norm); Object.keys(COL).forEach(k => { const a = COL[k].find(x => cells.includes(x)); at[k] = a ? cells.indexOf(a) : -1; });
+  const get = (r, k) => at[k] < 0 ? '' : r[at[k]];
+  const map = new Map();
+  grid.slice(head + 1).forEach((r, i) => {
+    const no = String(get(r, 'invoiceNo')).trim(), d = get(r, 'date'); if (!no || d === '') return;   /* blank and total rows */
+    try {
+      const date = xDate(d), gstin = String(get(r, 'gstin')).trim().toUpperCase(), key = [no, date, gstin].join('|');
+      const item = {}; ['taxable', 'cgst', 'sgst', 'igst', 'cess'].forEach(k => { item[k] = xNum(get(r, k)); });
+      let v = map.get(key); if (!v) map.set(key, v = { invoiceNo: no, date, gstin, name: String(get(r, 'name')).trim(), pos: posCode(get(r, 'pos')) || GST.client.stateCode, total: 0, items: [] });
+      v.items.push(item); v.total += xNum(get(r, 'total'));
+    } catch (e) { throw Error('row ' + (head + i + 2) + ': ' + e.message); }
+  });
+  const list = [...map.values()].map(v => { const sum = v.items.reduce((a, x) => a + x.taxable + x.cgst + x.sgst + x.igst + x.cess, 0);
+    if (at.total < 0) v.total = sum;
+    const diff = v.total - sum; v.roundOff = Math.abs(diff) <= 1 ? Math.round(diff * 100) / 100 : 0; return invoice(v); });
+  if (!list.length) throw Error('no invoices found in this Excel');
+  validateDataset({ client: GST.client, [kind]: list });
+  const months = new Set(list.map(isoMonth)); GST[kind] = GST[kind].filter(r => !months.has(isoMonth(r))).concat(list);
+  return (kind === 'sales' ? 'Sales ' : 'Purchases ') + [...months].join(', ') + ' (' + list.length + ' invoices, from Excel)';
+};
+
 /* GSTR-1 Excel (portal "Download Excel" / offline-tool export) → same structure as the GSTR-1 JSON, then the normal reader */
 window.importR1Excel = async function (file) {
   const X = await loadXlsx(), wb = X.read(await file.arrayBuffer(), { type: 'array' });
@@ -5677,6 +5715,7 @@ window.addEventListener('hashchange',route); window.addEventListener('popstate',
 var prevDraw=window.drawGST; window.drawGST=drawGST=function(){ var r=prevDraw.apply(this,arguments); try{ enhance(); }catch(e){ console.warn('[portal]',e); } return r; };
 var prevShow=window.showPage; window.showPage=showPage=function(id){ var r=prevShow.apply(this,arguments); try{ if(P.indexOf(id)>=0) history.replaceState(null,'',hashOf(id)); }catch(e){} return r; };
 
+G4x.uploadFolder=function(){ if(G4x.dirState==='need') G4x.reconnect(); else G4x.pickFolder(); };
 /* ── upload menu in the top bar ── */
 function addUploadMenu(){ var tr=$('.topbar-right'); if(!tr||$('#bnxpUp')) return;
   var w=document.createElement('div'); w.className='bnxp-up'; w.id='bnxpUp';
@@ -5685,6 +5724,7 @@ function addUploadMenu(){ var tr=$('.topbar-right'); if(!tr||$('#bnxpUp')) retur
    +'<a data-p="uploadbooks"><span>📖</span><div>Purchase register / books ITC<small>Tally, Excel or CSV</small></div><kbd class="bnxk">u b</kbd></a>'
    +'<a data-p="uploadsales"><span>📤</span><div>Sales register<small>Builds GSTR-1</small></div><kbd class="bnxk">u s</kbd></a><hr>'
    +'<a data-f="uploadReturns"><span>🗂</span><div>Filed GSTR-1 / 3B copy<small>PDF or JSON — compared with books</small></div><kbd class="bnxk">u f</kbd></a>'
+   +'<a data-f="uploadFolder"><span>📁</span><div>Choose GST folder<small>Reads new GST files from it automatically</small></div></a>'
    +'<a data-f="pasteReturn"><span>📋</span><div>Paste return text<small>Copied from the portal</small></div><kbd class="bnxk">u v</kbd></a></div>';
   tr.insertBefore(w,tr.firstChild);
   var btn=w.querySelector('button'), mn=w.querySelector('.bnxp-menu');
