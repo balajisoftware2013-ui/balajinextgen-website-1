@@ -1269,7 +1269,7 @@ window.tallyRelay = async function (xml) {   /* relay URL from the client profil
   if (!r.ok) throw Error(text || ('Relay HTTP ' + r.status));
   const d = new DOMParser().parseFromString(bnxClean(text), 'application/xml'); if (d.querySelector('parsererror')) throw Error(bnxWhy(d, bnxClean(text))); return d;
 };
-const KIND = { PURLED: '$$IsJournal:$VoucherTypeName OR $$IsPayment:$VoucherTypeName', SALES: '$$IsSales:$VoucherTypeName', PURCHASE: '$$IsPurchase:$VoucherTypeName', CN: '$$IsCreditNote:$VoucherTypeName', DN: '$$IsDebitNote:$VoucherTypeName' };
+const KIND = { SALLED: '$$IsJournal:$VoucherTypeName OR $$IsReceipt:$VoucherTypeName', PURLED: '$$IsJournal:$VoucherTypeName OR $$IsPayment:$VoucherTypeName', SALES: '$$IsSales:$VoucherTypeName', PURCHASE: '$$IsPurchase:$VoucherTypeName', CN: '$$IsCreditNote:$VoucherTypeName', DN: '$$IsDebitNote:$VoucherTypeName' };
 function vchXML(company, from, to, kind) {
   return '<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>BNXGSTVCH</ID></HEADER><BODY><DESC><STATICVARIABLES>'
     + '<SVCURRENTCOMPANY>' + X(company) + '</SVCURRENTCOMPANY><SVFROMDATE TYPE="Date">' + tdate(from) + '</SVFROMDATE><SVTODATE TYPE="Date">' + tdate(to) + '</SVTODATE><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES>'
@@ -1344,7 +1344,7 @@ function parseVouchers(doc, kind, parties, period, lenient) {
     if (t.tdstcs) { issues.push({ invoice: base.invoiceNo, error: 'TDS / TCS line ' + inr(t.tdstcs) + ' in the voucher — enter it separately' }); return; }
     if (Math.abs(roundOff - (t.roundOff || 0)) > 1) { issues.push({ invoice: base.invoiceNo, error: 'Amount ' + inr(roundOff) + ' not mapped (other ledgers / unmapped tax ledger) — check ledger names' }); return; }
     if (t.taxable < 0 || t.cgst < 0 || t.sgst < 0 || t.igst < 0) { issues.push({ invoice: base.invoiceNo, error: 'Negative taxable / tax after discounts — check the voucher' }); return; }
-    if (t.igst && (t.cgst || t.sgst)) { issues.push({ invoice: base.invoiceNo, error: 'IGST and CGST/SGST in the same voucher' }); return; }
+    if (t.igst && (t.cgst || t.sgst)) { issues.push({ invoice: base.invoiceNo, error: 'IGST and CGST/SGST in the same voucher — review tax classification', warn: kind === 'SALES' }); if(kind !== 'SALES') return; }
     const item = { taxable: t.taxable, cgst: t.cgst, sgst: t.sgst, igst: t.igst, cess: t.cess, rate: null, lines: items, ledgers: baseLed, parts: Object.keys(P).map(l => ({ l, a: r2(P[l]) })).filter(x => x.a) };
     if (rcmFlag) { item.rcm = rcm; base.rcm = true; if (!Object.keys(rcm).length) issues.push({ invoice: base.invoiceNo, error: 'Reverse charge voucher but no RCM tax ledger found — RCM tax not counted (enter it on the GSTR-3B page)' }); }
     item.rate = rateOf(Object.assign({}, item, { taxable: split3(item).tx || item.taxable })); if (item.rate == null) item.mixed = true;
@@ -1392,6 +1392,23 @@ async function purByLedger(company, from, to, p, parties, res, say) {
     say(p + ' · purchase register by ledger: ' + purSet.size + ' purchase ledgers, ' + extra.length + ' Journal / Payment purchases added' + (supNo ? ', ' + supNo + ' without supplier GSTIN' : ''));
   } catch (e) { say('Purchase-by-ledger read skipped: ' + e.message); }
 }
+/* Read sales posted outside the Sales voucher type, without changing Tally. */
+async function salesByLedger(company, from, to, p, parties, res, say) {
+  const groups = await tallyGroups(company), par = GST.ledgerParent || {};
+  const salesSet = new Set(Object.keys(par).filter(l => underGroup(groups, par[l], 'Sales Accounts')));
+  if (!salesSet.size) throw Error('Sales ledger group unavailable; capture stopped to preserve existing records.');
+  const d = await tallyRelay(vchXML(company, from, to, 'SALLED'));
+  if (!d.getElementsByTagName('COLLECTION').length && !d.getElementsByTagName('VOUCHER').length) throw Error('Sales ledger voucher response unavailable');
+  Array.from(d.getElementsByTagName('VOUCHER')).forEach(v => {
+    const lines = kidsAny(v, ['ALLLEDGERENTRIES.LIST','LEDGERENTRIES.LIST']);
+    const hit = lines.filter(l => salesSet.has(txt(l,'LEDGERNAME')));
+    if (!hit.length) { v.remove(); return; }
+    if (hit.some(l => amt(txt(l,'AMOUNT')) < 0)) { res.issues.push({invoice:txt(v,'VOUCHERNUMBER'),error:'Sales debit journal requires manual review'}); v.remove(); }
+  });
+  const extra = parseVouchers(d,'SALES',parties,p,false), ids = new Set(res.rows.map(r=>r.tallyId).filter(Boolean));
+  extra.rows.forEach(r=>{if(!r.tallyId){res.issues.push({invoice:r.invoiceNo,error:'Sales ledger voucher missing Master ID; review required'});return;} if(!ids.has(r.tallyId)){ids.add(r.tallyId);r.viaLedger=true;res.rows.push(r);}});
+  res.issues.push(...extra.issues); say(p+' · Sales Accounts journal/receipt scan: '+extra.rows.length+' parsed');
+}
 G4.setPurLedger = function (on) { G4.purLedgerMode = !!on; try { localStorage.setItem('bnx_gst_purledger', on ? '1' : '0'); } catch (e) {} drawGST(); };
 G4.capture = async function (months, kinds) {
   if (G4.busy||G4.switchingClient) return; requireClient();
@@ -1411,6 +1428,7 @@ G4.capture = async function (months, kinds) {
       for (const k of kinds) {
         guard();
         const d = await tallyRelay(vchXML(origin.tallyCompany, from, to, k));guard();if(!d.getElementsByTagName('COLLECTION').length&&!d.getElementsByTagName('VOUCHER').length)throw Error('Tally voucher response has no collection; existing records are kept.');const res = parseVouchers(d, k, parties, p);
+        if (k === 'SALES') await salesByLedger(origin.tallyCompany, from, to, p, parties, res, say);
         if (k === 'PURCHASE') await purByLedger(GST.client.tallyCompany, from, to, p, parties, res, say);
         guard();
         res.issues.forEach(x => G4.issues.push(Object.assign({ period: p, kind: k }, x)));
@@ -1463,7 +1481,7 @@ function tallyCard() {
    only the taxable ledgers go to 3.1(a) / GSTR-1 B2B-B2CS; the rest goes to 3.1(c) / 3.1(e) / GSTR-1 Table 8 / 3B Table 5.
    Ledger class: client setting (3B page) › name rule › 'taxable' if the voucher has tax, else 'exempt'. */
 const NONGST_RE = /NON[\s.\-]*GST|OUTSIDE GST|NOT UNDER GST|NO GST|LIQUOR|ALCOHOL|\bBEER|\bWINE|WHISK|VODKA|\bRUM\b|\bGIN\b|SPIRIT|\bIMFL\b|\bBAR SALE|PETROL|DIESEL|\bATF\b/;
-const EXEMPT_RE = /EXEMPT|NIL[\s\-]*RAT|\bNIL\b|\b0\s*%|ZERO[\s\-]*TAX|WITHOUT GST|GST FREE/;
+const EXEMPT_RE = /NON[\s.\-]*TAX(?:ABLE)?|EXEMPT|NIL[\s\-]*RAT|\bNIL\b|\b0\s*%|ZERO[\s\-]*TAX|WITHOUT GST|GST FREE/;
 function ledgerKind(name) { const u = String(name || '').trim().toUpperCase(), m = (GST.client && GST.client.ledgerClass) || {}; if (m[u]) return m[u]; if (NONGST_RE.test(u)) return 'nongst'; if (EXEMPT_RE.test(u)) return 'exempt'; return ''; }
 function split3(i) {
   const tax = (+i.igst || 0) + (+i.cgst || 0) + (+i.sgst || 0); let ex = 0, ng = 0;
@@ -1526,10 +1544,11 @@ function loadPdfJs() {
     s.onerror = () => bad(Error('PDF reader could not load (internet needed once)')); document.head.appendChild(s); });
 }
 async function pdfTokens(buf) {
-  const lib = await loadPdfJs(), pdf = await lib.getDocument({ data: buf }).promise, toks = [];
-  for (let n = 1; n <= pdf.numPages; n++) { const pg = await pdf.getPage(n), c = await pg.getTextContent();
-    c.items.forEach(it => textTokens(String(it.str)).forEach(w => toks.push(w))); }
-  return toks;
+  const lib=await loadPdfJs(), pdf=await lib.getDocument({data:buf}).promise, pages=[];
+  for(let n=1;n<=pdf.numPages;n++){const pg=await pdf.getPage(n),c=await pg.getTextContent();pages.push(c.items.filter(it=>it.str&&it.str.trim()));}
+  const raw=pages.flatMap(p=>p.flatMap(it=>textTokens(it.str)));
+  if(!/Form\s+GSTR-3B/i.test(raw.join(' ')))return raw;
+  return pages.flatMap(p=>{const lines=[];p.filter(it=>Math.abs(it.transform[1])<1&&Math.abs(it.transform[2])<1).sort((a,b)=>b.transform[5]-a.transform[5]).forEach(it=>{let l=lines.find(x=>Math.abs(x.y-it.transform[5])<2);if(!l){l={y:it.transform[5],items:[]};lines.push(l);}l.items.push(it);});return lines.flatMap(l=>l.items.sort((a,b)=>a.transform[4]-b.transform[4]).flatMap(it=>textTokens(it.str)));});
 }
 const VAL = /^-?[\d,]+\.\d{2}$|^-$/;
 /* split text into tokens; ₹ / Rs. stuck to amounts and (1,234.00) brackets are removed so copied text reads the same as the PDF */
@@ -1558,10 +1577,15 @@ function parse3BTokens(toks) {
   f.itc.oth = row4(grab(/\(5\)\s*All other ITC/i, 4, A));
   f.itc.rev1 = row4(grab(/\(1\)\s*As per rules?\s*38/i, 4, A)); f.itc.rev2 = row4(grab(/\(2\)\s*Others/i, 4, /ITC Reversed/i));
   f.itc.net = row4(grab(/C\.?\s*Net ITC [Aa]vailable/i, 4, A));
-  { const W = /exempt,?\s*nil[\s-]*rated and non-GST inward/i, g = grab(/From a supplier under composition scheme,?\s*Exempt\s*and\s*Nil rated supply/i, 2, W), n = grab(/Non[\s-]*GST supply/i, 2, W); if (g || n) f.inw = { g: g ? { inter: g[0], intra: g[1] } : null, n: n ? { inter: n[0], intra: n[1] } : null }; }
+  { const start=S.search(/\b5\.?\s+Values of exempt[\s,]+nil[\s-]*rated and non[\s-]*GST inward supplies/i);
+    if(start>=0){const section=S.slice(start).split(/\b5\.1\s+Interest|\b6\.1\s+Payment/i)[0];
+      const read=(re)=>{const m=re.exec(section);if(!m)return null;const tail=section.slice(m.index+m[0].length).split(/Non[\s-]*GST supply/i)[0];const v=tail.match(/-?[\d,]+\.\d{2}/g)||[];return v.length===2?{inter:num(v[0]),intra:num(v[1])}:null;};
+      const g=read(/From a supplier under composition scheme[\s,]+Exempt[\s,]+Nil[\s-]*rated supply/i),n=read(/Non[\s-]*GST supply/i);if(g||n)f.inw={g,n}; }
+  }
   const g = S.match(GSTIN_RE); f.gstin = g ? g[0] : '';
   const y = S.match(/Year\s*(\d{4})\s*-\s*\d{2}/i), mo = S.match(/Period\s*(January|February|March|April|May|June|July|August|September|October|November|December)/i);
   if (y && mo) { const mi = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'].indexOf(mo[1].toLowerCase()) + 1; f.period = (mi <= 3 ? +y[1] + 1 : +y[1]) + '-' + String(mi).padStart(2, '0'); }
+  f.arn = (S.match(/\b[A-Z]{2}\d{12}[A-Z]\b/)||[])[0] || '';
   f.found = Object.keys(f.o).filter(k => f.o[k]).length + Object.keys(f.itc).filter(k => f.itc[k]).length;
   return f;
 }
@@ -2013,11 +2037,12 @@ G4.uploadReturns = function () {
 G4.upload3B = G4.uploadReturns;
 function storeReturn(kind, f, name, forcePeriod) {
   if (!f.found) throw Error('no return tables found');
+  if(kind==='3B' && /\.pdf$/i.test(name) && (!f.arn || !f.o.a || !f.o.c || !f.o.e || !f.itc.oth || !f.itc.net)) throw Error('Filed GSTR-3B ARN or required tables missing; PDF not saved');
   if (f.gstin && f.gstin !== GST.client.gstin) throw Error('GSTIN ' + f.gstin + ' is not the active client (' + GST.client.gstin + ')');
   if (!forcePeriod && !f.period) { const fm = String(name).match(/(?:^|\D)(0[1-9]|1[0-2])(20\d{2})(?!\d)/); if (fm) f.period = fm[2] + '-' + fm[1]; else if (/\.(pdf|json|xlsx?)$/i.test(name)) throw Error('month not found, nothing saved. Add MMYYYY to the file name, e.g. GSTR1_062025.pdf'); }
   if (/\.pdf$/i.test(name) && window.bnxQ) f.quarterly = true;
   const p = forcePeriod || f.period || GST.period; f.source = name; f.importedAt = new Date().toISOString();
-  if (kind === '3B') GST.filed3b[p] = f; else { const old = GST.filed1[p]; if (!f.invoices && old && old.invoices) f.invoices = old.invoices; GST.filed1[p] = f; }
+  if (kind === '3B') { const old=GST.filed3b[p]; if(old&&old.inw&&old.inw.g&&old.inw.n&&(!f.inw||!f.inw.g||!f.inw.n)) throw Error('Table 5 incomplete; existing complete return retained'); GST.filed3b[p] = f; } else { const old = GST.filed1[p]; if (!f.invoices && old && old.invoices) f.invoices = old.invoices; GST.filed1[p] = f; }
   return '✓ ' + name + ' → ' + (kind === '3B' ? 'GSTR-3B ' : 'GSTR-1 ') + p + ' (' + f.found + ' tables read)' + (f.period || forcePeriod ? '' : ' — month not found in the text, used ' + p);
 }
 /* copy → paste: select all in the GSTR-3B / GSTR-1 PDF (or the portal page), copy, paste here */
@@ -2303,10 +2328,10 @@ async function importOne(file) {
 async function importMany(items) {   /* items: [{file, fp?, name?}] */
   requireClient(); if(G4.switchingClient)throw Error('Client switch in progress. Try upload again.'); G4.clientImportCount=(G4.clientImportCount||0)+1;try{const msgs = [];
   for (const it of items) { const fp = it.fp || (it.file.name + '|' + it.file.size + '|' + it.file.lastModified), nm = it.name || it.file.name;
-    try { const m = await importOne(it.file); GST.importedFiles[fp] = { ok: true, msg: m, at: Date.now(), name: nm }; msgs.push('✓ ' + nm + ' → ' + m); }
+    try { const m = await importOne(it.file); GST.importedFiles[fp] = { ok: true, parserVersion: 2, msg: m, at: Date.now(), name: nm }; msgs.push('✓ ' + nm + ' → ' + m); }
     catch (e) { const other = /^SKIP: |is not the active client|does not match active client/.test(e.message) || (it.auto && /^(not a GSTR|no return tables|CSV name must|workpaper \/ backup)/.test(e.message));
       if (other) { GST.importedFiles[fp] = { ok: false, skip: true, msg: e.message.replace(/^SKIP: /, ''), at: Date.now(), name: nm }; if (!it.auto) msgs.push('– ' + nm + ': skipped — ' + e.message.replace(/^SKIP: /, '')); continue; }
-      GST.importedFiles[fp] = { ok: false, msg: e.message, at: Date.now(), name: nm }; msgs.push('✗ ' + nm + ': ' + e.message); } }
+      GST.importedFiles[fp] = { ok: false, parserVersion: 2, msg: e.message, at: Date.now(), name: nm }; msgs.push('✗ ' + nm + ': ' + e.message); } }
   silentSave(); drawGST(); return msgs;
   }finally{G4.clientImportCount=Math.max(0,(G4.clientImportCount||1)-1);}
 }
@@ -2395,6 +2420,7 @@ function needsRead(x, manual) {
   const old = GST.importedFiles[x.fp]; if (!old) return true;
   /* "Scan now" / choosing the folder reads every portal file again; a month is replaced, never doubled */
   if (manual && /gstr|2b|3b|ledger|\.zip$/i.test(x.file.name)) return true;
+  if (/gstr[-_ ]?3b/i.test(x.file.name) && !old.skip && old.parserVersion !== 2) return true;
   if (old.skip || !/\.(xlsx|xls|json|zip)$/i.test(x.name)) return false;
   const month = (String(old.msg).match(/GSTR-2B (\d{4}-\d{2})/) || [])[1];
   if (old.ok && !(month && !GST.portal2b.some(r => inMonth(r, month)))) return false;
@@ -9103,8 +9129,17 @@ var G4_SM;
       if(/(^| )wf-/.test(e.className||'')||e.id==='d22'||e.id==='d22more'||e.classList.contains('d22-more')||e.classList.contains('d22')){cur=null;return}
       if(cur&&e.nodeName!=='STYLE'&&e.nodeName!=='SCRIPT')cur.members.push(e);
     });
+    if(page.id==='pg-dashboard'){
+      var bottomKeys=['auto read gst files from a folder','what to do next','upload filed returns auto check'];
+      groups.forEach(function(g){
+        var k=keyOf(info(g.title).t);
+        if(['month wise return status','auto read gst files from a folder','what to do next','reports summary this year'].includes(k)){g.start.classList.add('fx-hid');g.members.forEach(function(m){m.classList.add('fx-hid')});}
+      });
+      bottomKeys.forEach(function(k){groups.filter(function(g){return keyOf(info(g.title).t)===k}).forEach(function(g){[g.start].concat(g.members).forEach(function(n){if(n.parentNode===page)page.appendChild(n)});});});
+    }
     groups.forEach(function(g){
       var gi=info(g.title), k=keyOf(gi.t), isOpen=open(k,gi), suf=split(g.title)[1];
+      if(page.id==='pg-dashboard'&&['month wise return status','auto read gst files from a folder','what to do next','reports summary this year'].includes(k))return;
       var dt=g.start.querySelector&&(g.start.querySelector('.card-title')||(g.start.id==='bnxFolderCard'||/folder auto/i.test(origText(g.start).slice(0,40))?g.start.querySelector('b'):null));
       if(dt&&!g.own)dt.classList.add('fx-dupe');
       var bar=document.createElement('div');bar.className='fx-bar'+(isOpen?'':' shut');bar.setAttribute('data-k',k);
@@ -11547,24 +11582,29 @@ html body [id^="pg-"] table:not(.bx-sup) tbody tr:hover td{background-color:#fff
   function e(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
   function tax(o){return K.reduce(function(a,k){return a+num(o&&o[k]);},0);}
   function add(list){var t={txval:0,iamt:0,camt:0,samt:0,csamt:0};list.forEach(function(o){if(o)Object.keys(t).forEach(function(k){t[k]+=num(o[k]);});});return t;}
+  function nP(n){return n.sourcePeriod || String(n.voucherDate || n.date || '').slice(0,7);}
   function inM(r,m){return String(r.sourcePeriod||r.date||'').slice(0,7)===m;}
   function sub(a,b){return a==null||b==null?null:a-b;}
   function off(v){return v!=null&&Math.abs(v)>1;}
   function has(o){return !!o&&o.txval!=null&&String(o.txval)!=='';}
   function mName(m){return new Date(m+'-01T00:00:00Z').toLocaleDateString('en-IN',{month:'short',year:'numeric',timeZone:'UTC'});}
   function month(m){
-    var bk=G4.books3B(m),hasS=GST.sales.some(function(r){return inM(r,m);}),hasP=GST.books.some(function(r){return inM(r,m);});
+    var bk=null,hasS=GST.sales.some(function(r){return inM(r,m);})||(GST.notes||[]).some(function(n){return n.side==='sales'&&nP(n)===m;}),hasP=GST.books.some(function(r){return inM(r,m);});
+    if(hasP) { try { bk=G4.books3B(m); } catch(err) { console.error("Books ITC calculation",m,err); } }
     var f1=GST.filed1&&GST.filed1[m],f3=GST.filed3b&&GST.filed3b[m],o3=f3&&f3.o,i3=f3&&f3.itc;
-    var lia=f1&&f1.sec?window.bnxApi.r1Liab(f1.sec):null,bOut=add([bk.o.a,bk.o.b]),tOut=o3&&has(o3.a)?add([o3.a,o3.b]):null;
+    var lia=f1&&f1.sec?window.bnxApi.r1Liab(f1.sec):null,bOut=add([]),bNon=0,tOut=o3&&has(o3.a)?add([o3.a,o3.b]):null;
+    function bookRow(r,sg){(r.items||[]).forEach(function(i){var z=window.bnxApi.split3(i);bOut.txval+=sg*z.tx;bNon+=sg*(z.ex+z.ng);bOut.iamt+=sg*num(i.igst);bOut.camt+=sg*num(i.cgst);bOut.samt+=sg*num(i.sgst);bOut.csamt+=sg*num(i.cess);});}
+    GST.sales.filter(function(r){return inM(r,m);}).forEach(function(r){bookRow(r,1);});
+    (GST.notes||[]).filter(function(r){return r.side==='sales'&&nP(r)===m;}).forEach(function(r){bookRow(r,r.kind==='DN'?1:-1);});
     var p2=GST.portal2b.filter(function(r){return inM(r,m);}),two=null;
     if(p2.length){var l=[];p2.forEach(function(r){r.items.forEach(function(i){l.push({iamt:i.igst,camt:i.cgst,samt:i.sgst,csamt:i.cess});});});two=add(l);}
     var parts=i3?['impg','imps','rcm','isd','oth'].map(function(k){return i3[k];}):[];
     var non=function(o){return num(o&&o.c&&o.c.txval)+num(o&&o.e&&o.e.txval);};
-    var nv=[hasS?non(bk.o):null,lia?num(f1.sec.nil&&f1.sec.nil.txval):null,tOut?non(o3):null];
-    return {m:m,non:nv,all:[0,1,2].map(function(k){var v=[hasS?bOut.txval:null,lia?num(lia.txval):null,tOut?tOut.txval:null][k];return v==null?null:v+nv[k];}),
-      val:[hasS?bOut.txval:null,lia?num(lia.txval):null,tOut?tOut.txval:null],
+    var nv=[hasS?bNon:null,lia?num(f1.sec.nil&&f1.sec.nil.txval):null,tOut?non(o3):null];
+    return {m:m,non:nv,all:[0,1,2].map(function(k){var v=[hasS?bOut.txval:null,lia?num(lia.txval)-num(f1.sec.at&&f1.sec.at.txval)+num(f1.sec.atadj&&f1.sec.atadj.txval):null,tOut?tOut.txval:null][k];return v==null?null:v+nv[k];}),
+      val:[hasS?bOut.txval:null,lia?num(lia.txval)-num(f1.sec.at&&f1.sec.at.txval)+num(f1.sec.atadj&&f1.sec.atadj.txval):null,tOut?tOut.txval:null],
       tax:[hasS?tax(bOut):null,lia?tax(lia):null,tOut?tax(tOut):null],
-      bItc:hasP?bk.itc.books:null,two:two,three:parts.some(Boolean)?add(parts):null};
+      bItc:hasP&&bk&&bk.itc?bk.itc.books:null,two:two,three:parts.some(Boolean)?add(parts):null};
   }
   /* sales row: Books, GSTR-1, 3B */
   function sales(d,key){var v=d[key],b=d.inQ?null:d.qb?d.qb[key]:v[0],x=[sub(v[1],b),sub(v[2],b),sub(v[1],v[2])],why=[];
@@ -11573,10 +11613,11 @@ html body [id^="pg-"] table:not(.bx-sup) tbody tr:hover td{background-color:#fff
     if(off(x[1]))why.push('3B and Books differ by '+f(x[1]));
     var n=v.filter(function(z){return z!=null;}).length;
     return {cells:v.concat(x),why:why,state:why.length?'bad':n===3?'ok':'wait'};}
-  /* ITC row: Books, 2B, 3B claimed */
+  /* ITC row: Books, 2B, 3B gross ITC */
   function itc(d){var v=[d.bItc?tax(d.bItc):null,d.two?tax(d.two):null,d.three?tax(d.three):null],x=[sub(v[2],v[1]),sub(v[2],v[0]),sub(v[1],v[0])],why=[];
     if(off(x[0]))why.push('3B ITC is '+f(Math.abs(x[0]))+(x[0]>0?' MORE':' less')+' than 2B');
     if(off(x[2]))why.push('2B and Books ITC differ by '+f(x[2]));
+    if(off(x[1]))why.push('3B and Books ITC differ by '+f(x[1]));
     var n=v.filter(function(z){return z!=null;}).length;
     return {cells:v.concat(x),why:why,state:why.length?'bad':n===3?'ok':'wait'};}
   var SH=['Books','GSTR-1','GSTR-3B','GSTR-1 − Books','3B − Books','GSTR-1 − 3B'];
@@ -11593,66 +11634,66 @@ html body [id^="pg-"] table:not(.bx-sup) tbody tr:hover td{background-color:#fff
     var filed=d.val[1]!=null?d.val[1]:d.val[2];if(filed==null||Math.abs(filed-q.val)>1)return;
     d.qb=q;d.qname=mName(p[0].m).split(' ')[0]+'–'+mName(d.m).split(' ')[0];p[0].inQ=p[1].inQ=mName(d.m).split(' ')[0];});}
   function compare(D){
-    var G=[['Taxable turnover','val'],['Non-tax / Exempt / Non-GST','non'],['Total turnover','all']],src=['books','r1','3b'],C=['hb','h1','h3'],N=['Books','GSTR-1','GSTR-3B'],sum=[];
-    var h='<h3>Turnover compare</h3><table><tr><th rowspan="2">Month</th>'+G.map(function(g){return '<th colspan="3">'+g[0]+'</th>';}).join('')+'</tr><tr>'+G.map(function(){return N.map(function(n,k){return '<th class="'+C[k]+'">'+n+'</th>';}).join('');}).join('')+'</tr>';
+    var G=[['Taxable','val'],['Non Tax','non'],['Sales','all']], order=[0,2,1],src=['books','r1','3b'],C=['hb','h1','h3'],N=['Books','GSTR-1','GSTR-3B'],sum=[];
+    var h='<h3>Turnover compare</h3><table><tr><th rowspan="2">Month</th>'+order.map(function(k){return '<th colspan="3" class="'+C[k]+'">'+N[k]+'</th>';}).join('')+'<th colspan="3" class="hd">Sales difference</th></tr><tr>'+order.map(function(k){return G.map(function(g){return '<th class="'+C[k]+'">'+g[0]+'</th>';}).join('');}).join('')+'<th>3B − Books</th><th>GSTR-1 − Books</th><th>GSTR-1 − 3B</th></tr>';
     D.forEach(function(d){h+='<tr><td data-d="all" data-m="'+d.m+'" title="View details">'+mName(d.m)+(d.qname?' <b>('+d.qname+' filed together)</b>':d.inQ?' (in '+d.inQ+' return)':'')+'</td>';var c=0;
-      G.forEach(function(g){d[g[1]].forEach(function(v,k){if(v!=null)sum[c]=(sum[c]||0)+v;c++;
+      order.forEach(function(k){G.forEach(function(g){var v=d[g[1]][k];if(v!=null)sum[c]=(sum[c]||0)+v;c++;
         var b=d.inQ?null:d.qb?d.qb[g[1]]:d[g[1]][0],bad=k>0&&v!=null&&b!=null&&Math.abs(v-b)>1;
-        h+='<td class="n '+(bad?'bad':'c'+C[k])+'"'+(v!=null?' data-d="'+src[k]+'" data-m="'+d.m+'" title="View details"':'')+'>'+f(v)+'</td>';});});h+='</tr>';});
-    h+='<tr class="tot"><td>TOTAL</td>';for(var c=0;c<9;c++)h+='<td class="n">'+f(sum[c]==null?null:sum[c])+'</td>';
-    return h+'</tr></table><p style="margin:4px 0">Red = filed figure differs from Books.</p>';
+        h+='<td class="n '+(bad?'bad':'c'+C[k])+'"'+(v!=null?' data-d="'+src[k]+'" data-category="'+g[1]+'" data-m="'+d.m+'" title="View details"':'')+'>'+f(v)+'</td>';});});var dif=[sub(d.all[2],d.all[0]),sub(d.all[1],d.all[0]),sub(d.all[1],d.all[2])];dif.forEach(function(v,j){if(v!=null)sum[9+j]=(sum[9+j]||0)+v;h+='<td class="n '+(off(v)?'bad':'')+'">'+f(v)+'</td>';});h+='</tr>';});
+    h+='<tr class="tot"><td>TOTAL</td>';for(var c=0;c<12;c++)h+='<td class="n '+(c>=9&&off(sum[c])?'bad':'')+'">'+f(sum[c]==null?null:sum[c])+'</td>';
+    return h+'</tr></table><p style="margin:4px 0">Sales = taxable + non-taxable turnover. Red = filed figure differs from Books.</p>';
   }
   function hc(h){return h.indexOf('−')>=0?'hd':/Books/.test(h)?'hb':/GSTR-1/.test(h)?'h1':/2B/.test(h)?'h2':/3B/.test(h)?'h3':'';}
   /* Purchase compare: Books vs GSTR-2B (value) and Books vs 2B vs 3B (ITC) */
-  function split(rows){var t=0,n=0;rows.forEach(function(x){(x.r.items||[]).forEach(function(i){var v=x.s*num(i.taxable);if(num(i.igst)||num(i.cgst)||num(i.sgst))t+=v;else n+=v;});});return [t,n];}
+  function split(rows){var t=0,n=0;rows.forEach(function(x){(x.r.items||[]).forEach(function(i){var v=x.s*num(i.taxable);var z=window.bnxApi.split3(i);t+=x.s*z.tx;n+=x.s*(z.ex+z.ng);});});return [t,n];}
   function purValue(m){
     var bk=GST.books.filter(function(r){return inM(r,m);}),p2=GST.portal2b.filter(function(r){return inM(r,m);});
     var bn=(GST.notes||[]).filter(function(n){return n.side==='purchase'&&String(n.sourcePeriod||n.voucherDate||n.date||'').slice(0,7)===m;});
     var cn=(GST.portal2bx||[]).filter(function(x){return x.period===m&&x.section==='CDNR';});
-    var b=bk.length||bn.length?split(bk.map(function(r){return {r:r,s:1};}).concat(bn.map(function(r){return {r:r,s:-1};}))):[null,null];
+    var b=bk.length||bn.length?split(bk.map(function(r){return {r:r,s:1};}).concat(bn.map(function(r){return {r:r,s:r.kind==='DN'?1:-1};}))):[null,null];
     var two=p2.length||cn.length?split(p2.map(function(r){return {r:r,s:1};}).concat(cn.map(function(x){return {r:{items:[x]},s:x.sign<0?-1:1};}))):[null,null];
     var all=function(a){return a[0]==null?null:a[0]+a[1];};
     return {tx:[b[0],two[0]],non:[b[1],two[1]],all:[all(b),all(two)]};
   }
+  function actual3(m){
+    var r=GST.filed3b&&GST.filed3b[m],w=r&&r.inw;
+    var non=w&&w.g&&w.n?num(w.g.inter)+num(w.g.intra)+num(w.n.inter)+num(w.n.intra):null;
+    return {tx:null,non:non,all:null};
+  }
   function purchase(D){
-    var G=[['Taxable purchase',['Books','GSTR-2B'],'tx'],['Non-tax / Exempt purchase',['Books','GSTR-2B'],'non'],['Total purchase',['Books','GSTR-2B'],'all'],['Input tax credit (ITC)',['Books','GSTR-2B','GSTR-3B'],'itc']];
-    var src={Books:'books-itc','GSTR-2B':'2b','GSTR-3B':'3b-itc'},sum=[],csv=[['Purchase compare']];
-    var head=['Month'];G.forEach(function(g){g[1].forEach(function(n){head.push(g[0]+' - '+n);});});csv.push(head);
-    var h='<h3>Purchase compare</h3><table><tr><th rowspan="2">Month</th>'+G.map(function(g){return '<th colspan="'+g[1].length+'">'+g[0]+'</th>';}).join('')+'</tr><tr>'+G.map(function(g){return g[1].map(function(n){return '<th class="'+hc(n)+'">'+n+'</th>';}).join('');}).join('')+'</tr>';
-    D.forEach(function(d){var v=purValue(d.m),line=[mName(d.m)],c=0;
-      v.itc=[d.bItc?tax(d.bItc):null,d.two?tax(d.two):null,d.three?tax(d.three):null];
-      h+='<tr><td>'+mName(d.m)+'</td>';
-      G.forEach(function(g){v[g[2]].forEach(function(x,k){if(x!=null)sum[c]=(sum[c]||0)+x;c++;line.push(x);
-        var b=v[g[2]][0],bad=k>0&&x!=null&&b!=null&&Math.abs(x-b)>1,n=g[1][k];
-        h+='<td class="n '+(bad?'bad':'c'+hc(n))+'"'+(x!=null?' data-d="'+src[n]+'" data-m="'+d.m+'" title="View details"':'')+'>'+f(x)+'</td>';});});
-      h+='</tr>';csv.push(line);});
-    var tot=[];for(var c=0;c<9;c++)tot.push(sum[c]==null?null:sum[c]);
-    csv.push(['TOTAL'].concat(tot),[]);
-    h+='<tr class="tot"><td>TOTAL</td>'+tot.map(function(x){return '<td class="n">'+f(x)+'</td>';}).join('')+'</tr></table><p style="margin:4px 0">Red = GSTR-2B or GSTR-3B figure differs from Books.</p>';
-    return {html:h,csv:csv};
+    var groups=[['Books',0,'books-itc'],['GSTR-2B',1,'2b'],['GSTR-3B',2,'3b-itc']], cats=[['Taxable','tx'],['Non Tax','non'],['Purchase','all'],['ITC','itc']],sum=[],csv=[['Purchase compare']];
+    var head=['Month'];groups.forEach(function(g){cats.forEach(function(c){head.push(g[0]+' - '+(g[1]===2?({tx:'Taxable (not reported)',non:'Reported Table 5',all:'Total (not reported)',itc:'Gross ITC'}[c[1]]):c[0]));});});csv.push(head);
+    var h='<h3>Purchase compare</h3><p><button onclick="G4.reconnect()">Reconnect GST folder / re-read returns</button></p><table><tr><th rowspan="2">Month</th>'+groups.map(function(g){return '<th colspan="4" class="'+hc(g[0])+'">'+g[0]+'</th>';}).join('')+'</tr><tr>'+groups.map(function(g){return cats.map(function(c){return '<th class="'+hc(g[0])+'">'+(g[1]===2?({tx:'Taxable',non:'Non Tax (5)',all:'Purchase',itc:'Gross ITC'}[c[1]]):c[0])+'</th>';}).join('');}).join('')+'</tr>';
+    D.forEach(function(d){var v=purValue(d.m),line=[mName(d.m)],i=0;v.itc=[d.bItc?tax(d.bItc):null,d.two?tax(d.two):null,d.three?tax(d.three):null];
+      var est=actual3(d.m);v.tx[2]=est.tx;v.non[2]=est.non;v.all[2]=est.all;
+      h+='<tr><td data-d="purchase-all" data-m="'+d.m+'">'+mName(d.m)+'</td>';
+      groups.forEach(function(g){cats.forEach(function(c){var x=v[c[1]][g[1]],na=g[1]===2&&(c[1]==='tx'||c[1]==='all');if(x!=null)sum[i]=(sum[i]||0)+x;i++;line.push(na?'N/A':x);var b=v[c[1]][0],bad=g[1]>0&&!(g[1]===2&&c[1]!=='itc')&&x!=null&&b!=null&&Math.abs(x-b)>1;
+      h+='<td class="n '+(bad?'bad':'c'+hc(g[0]))+'"'+(x!=null?' data-d="'+g[2]+'" data-category="'+c[1]+'" data-m="'+d.m+'" title="View details"':'')+'>'+(na?'N/A':f(x))+'</td>';});});h+='</tr>';csv.push(line);});
+    var tot=Array.from({length:12},function(_,i){return i===8||i===10?'N/A':sum[i]==null?null:sum[i];});csv.push(['TOTAL'].concat(tot),[]);
+    h+='<tr class="tot"><td>TOTAL</td>'+tot.map(function(x){return '<td class="n">'+(x==='N/A'?x:f(x))+'</td>';}).join('')+'</tr></table><p>GSTR-3B: actual Table 5 non-tax inward supplies and Table 4(A) gross ITC only. Taxable and total purchase turnover are not reported. Dash = unavailable; totals include available months only.</p>';return {html:h,csv:csv};
   }
   function build(months,only){
-    var D=months.map(month),html='',csv=[],issues={};quarters(D);
-    if(view==='cmp'){var pc=purchase(D);html+=compare(D)+pc.html;csv=pc.csv;}
+    var D=months.map(month),html='',csv=[],issues={};
+    if(view==='cmp'){var shown=only?D.filter(function(d){return ['val','non','all','tax'].some(function(k){return sales(d,k).state==='bad';})||itc(d).state==='bad';}):D;var pc=purchase(shown);html+=compare(shown)+pc.html;csv=pc.csv;}
     SEC.forEach(function(s,si){
-      var head=['Month'].concat(s[1],['Result']),R=D.map(function(d){var r=s[2](d);r.m=d.m;r.inQ=si<4?d.inQ:null;r.qname=si<4?d.qname:null;if(r.why.length)(issues[d.m]=issues[d.m]||[]).push(s[0].split(' (')[0]+': '+r.why.join('; '));return r;});
+      var head=['Month'].concat(s[1],['Result']),R=D.map(function(d){var r=s[2](d);r.m=d.m;r.inQ=si<4?d.inQ:null;r.qname=si<4?d.qname:null;if(r.state==='wait'&&r.cells.slice(0,3).some(function(v){return v!=null;}))(issues[d.m]=issues[d.m]||[]).push(s[0].split(' (')[0]+': source missing');if(r.why.length)(issues[d.m]=issues[d.m]||[]).push(s[0].split(' (')[0]+': '+r.why.join('; '));return r;});
       /* year totals: a column adds only the months that have it */
       var tot=[0,1,2,3,4,5].map(function(i){var v=R.map(function(r){return r.cells[i];}).filter(function(z){return z!=null;});return v.length?v.reduce(function(a,b){return a+b;},0):null;});
       var label=function(r){return r.state==='bad'?'Check':r.inQ?'In '+r.inQ+' return':r.state==='ok'?(r.qname?'OK ('+r.qname+')':'OK'):'Not loaded';};
       var src=s[1][1]==='GSTR-2B'?['books-itc','2b','3b-itc']:['books','r1','3b'];
-      var row=function(name,cells,res,cls,m){return '<tr class="'+cls+'"><td'+(m?' data-d="all" data-m="'+m+'" title="View details"':'')+'>'+name+'</td>'+cells.map(function(v,i){return '<td class="n'+(i>2&&off(v)?' bad':cls!=='tot'?' c'+hc(s[1][i]):'')+'"'+(m&&i<3&&v!=null?' data-d="'+src[i]+'" data-m="'+m+'" title="View details"':'')+'>'+f(v)+'</td>';}).join('')+'<td class="r '+(res==='Check'?'bad':res==='OK'?'ok':'')+'">'+res+'</td></tr>';};
+      var row=function(name,cells,res,cls,m){return '<tr class="'+cls+'"><td'+(m?' data-d="all" data-m="'+m+'" title="View details"':'')+'>'+name+'</td>'+cells.map(function(v,i){return '<td class="n'+(i>2&&off(v)?' bad':cls!=='tot'?' c'+hc(s[1][i]):'')+'"'+(m&&i<3&&v!=null?' data-d="'+src[i]+'" data-category="'+(['val','non','all','tax','itc'][si])+'" data-m="'+m+'" title="View details"':'')+'>'+f(v)+'</td>';}).join('')+'<td class="r '+(res==='Check'?'bad':res==='OK'?'ok':'')+'">'+res+'</td></tr>';};
       if(view==='all'||view===String(si))html+='<h3>'+s[0]+'</h3><table><tr>'+head.map(function(h){return '<th class="'+hc(h)+'">'+h+'</th>';}).join('')+'</tr>'+R.filter(function(r){return !only||r.state==='bad';}).map(function(r){return row(mName(r.m),r.cells,label(r),'',r.m);}).join('')+row('TOTAL',tot,'','tot')+'</table>';
       csv.push([s[0]],head);R.forEach(function(r){csv.push([mName(r.m)].concat(r.cells,[label(r)]));});csv.push(['TOTAL'].concat(tot),[]);
     });
     /* head-wise year ITC, like GSTR-9 table 8: only months where both 2B and 3B are loaded */
     var both=D.filter(function(d){return d.two&&d.three;});
     if(both.length&&(view==='all'||view==='4')){
-      var B=add(both.map(function(d){return d.two;})),C=add(both.map(function(d){return d.three;})),line=[['ITC as per GSTR-2B',B],['ITC claimed in GSTR-3B',C]];
+      var B=add(both.map(function(d){return d.two;})),C=add(both.map(function(d){return d.three;})),line=[['ITC as per GSTR-2B',B],['Gross ITC in GSTR-3B',C]];
       html+='<h3>ITC by tax head, 2B vs 3B ('+both.length+' month(s) having both)</h3><table><tr><th></th>'+HN.map(function(h){return '<th>'+h+'</th>';}).join('')+'</tr>'+line.map(function(x){return '<tr><td>'+x[0]+'</td>'+K.map(function(k){return '<td class="n">'+f(x[1][k])+'</td>';}).join('')+'</tr>';}).join('')+'<tr class="tot"><td>2B − 3B (minus = claimed more)</td>'+K.map(function(k){var v=B[k]-C[k];return '<td class="n'+(off(v)?' bad':'')+'">'+f(v)+'</td>';}).join('')+'</tr></table>';
       csv.push(['ITC by head'].concat(HN));line.forEach(function(x){csv.push([x[0]].concat(K.map(function(k){return x[1][k];})));});csv.push(['2B - 3B'].concat(K.map(function(k){return B[k]-C[k];})));
     }
     var keys=months.filter(function(m){return issues[m];}),blank=D.filter(function(d){return !d.two&&!d.three&&d.val.every(function(z){return z==null;});}).length;
-    var top='<div class="find'+(keys.length?'':' good')+'"><b>'+(keys.length?'Where is the difference: '+keys.length+' month(s) to check':blank===months.length?'No data loaded for these months':'No difference in the loaded figures')+'</b>'+(keys.length?'<ul>'+keys.map(function(m){return '<li><b>'+mName(m)+'</b><ul>'+issues[m].map(function(t){return '<li>'+e(t)+'</li>';}).join('')+'</ul></li>';}).join('')+'</ul>':'')+'</div>';
+    var top='<div class="find'+(keys.length?'':' good')+'"><b>'+(keys.length?'Where is the difference: '+keys.length+' month(s) to check':blank===months.length?'No data loaded for these months':'No difference above ₹1 in loaded figures; verify source coverage')+'</b>'+(keys.length?'<ul>'+keys.map(function(m){return '<li><b>'+mName(m)+'</b><ul>'+issues[m].map(function(t){return '<li>'+e(t)+'</li>';}).join('')+'</ul></li>';}).join('')+'</ul>':'')+'</div>';
     return {html:html+top,csv:csv};
   }
   /* click a month or amount: the figures / bills behind it */
@@ -11662,31 +11703,31 @@ html body [id^="pg-"] table:not(.bx-sup) tbody tr:hover td{background-color:#fff
     if(totalRow){var tot=head.map(function(h,i){return i===0?'TOTAL':typeof rows[0][i]==='number'?rows.reduce(function(a,r){return a+num(r[i]);},0):'';});rows=rows.concat([tot]);}
     return '<table><tr>'+head.map(function(h){return '<th>'+h+'</th>';}).join('')+'</tr>'+rows.map(function(r,i){return '<tr'+(totalRow&&i===rows.length-1?' class="tot"':'')+'>'+r.map(cell).join('')+'</tr>';}).join('')+'</table>';
   }
-  function bills(list,notes,m){
-    var line=function(r,sign,label){var a=0,b=0,t=[0,0,0,0];(r.items||[]).forEach(function(i){if(num(i.igst)||num(i.cgst)||num(i.sgst))a+=num(i.taxable);else b+=num(i.taxable);K.forEach(function(k,x){t[x]+=num(i[['igst','cgst','sgst','cess'][x]]);});});
-      return [String(r.date||r.voucherDate||''),label+String(r.invoiceNo||''),String(r.name||r.partyLedger||''),String(r.gstin||''),sign*a,sign*b].concat(t.map(function(v){return sign*v;}));};
-    var rows=list.filter(function(r){return inM(r,m);}).map(function(r){return line(r,1,'');}).concat(notes.map(function(n){return line(n,-1,'Note ');}));
-    return grid(['Date','Invoice','Party','GSTIN','Taxable (with GST)','Non-tax (no GST)'].concat(HN),rows,true);
+  function bills(list,notes,m,category){
+    var line=function(r,sign,label){var a=0,b=0,t=[0,0,0,0];(r.items||[]).forEach(function(i){var z=window.bnxApi.split3(i);a+=z.tx;b+=z.ex+z.ng;K.forEach(function(k,x){t[x]+=num(i[['igst','cgst','sgst','cess'][x]]);});});
+      return [String(r.date||r.voucherDate||''),label+String(r.invoiceNo||''),String(r.name||r.partyLedger||''),String(r.gstin||''),sign*a,sign*b,sign*(a+b)].concat(t.map(function(v){return sign*v;}));};
+    var rows=list.filter(function(r){return inM(r,m);}).map(function(r){return line(r,1,'');}).concat(notes.map(function(n){return line(n,n.kind==='DN'?1:-1,'Note ');}));
+    if(category==='val'||category==='tx')rows=rows.filter(function(r){return r[4]!==0;});if(category==='non')rows=rows.filter(function(r){return r[5]!==0;});return grid(['Date','Invoice','Party','GSTIN','Taxable value','Non-tax value','Total value'].concat(HN),rows,true);
   }
   function filed1(m){var f1=GST.filed1&&GST.filed1[m];if(!f1||!f1.sec)return '<p>GSTR-1 not loaded.</p>';
     return grid(['GSTR-1 table','Value'].concat(HN),Object.keys(f1.sec).map(function(k){var o=f1.sec[k]||{};return [({b2b:'B2B (4A)',b2cl:'B2C large (5)',exp:'Exports (6A)',sez:'SEZ (6B/6C)',b2cs:'B2C others (7)',nil:'Nil / exempt / non-GST (8)',cdnr:'Credit / debit notes, registered (9B)',cdnur:'Credit / debit notes, unregistered (9B)'})[k]||k,num(o.txval),num(o.iamt),num(o.camt),num(o.samt),num(o.csamt)];}),false);}
   function filed3(m,itcOnly){var f3=GST.filed3b&&GST.filed3b[m];if(!f3)return '<p>GSTR-3B not loaded.</p>';
     var pickRows=function(o,names){return Object.keys(names).filter(function(k){return o&&o[k];}).map(function(k){return [names[k],num(o[k].txval),num(o[k].iamt),num(o[k].camt),num(o[k].samt),num(o[k].csamt)];});};
-    if(itcOnly)return grid(['GSTR-3B ITC row','Value'].concat(HN),pickRows(f3.itc,{impg:'Import of goods',imps:'Import of services',rcm:'Reverse charge',isd:'ISD',oth:'All other ITC',rev1:'Reversed (rules)',rev2:'Reversed (others)',net:'Net ITC'}),false);
+    if(itcOnly){var est=actual3(m);return '<p>Actual Table 5: '+f(est.non)+'. Taxable and total purchase turnover are not reported.</p>'+grid(['GSTR-3B ITC row','Value'].concat(HN),pickRows(f3.itc,{impg:'Import of goods',imps:'Import of services',rcm:'Reverse charge',isd:'ISD',oth:'All other ITC',rev1:'Reversed (rules)',rev2:'Reversed (others)',net:'Net ITC'}),false);}
     return grid(['GSTR-3B 3.1 row','Value'].concat(HN),pickRows(f3.o,{a:'(a) Taxable',b:'(b) Zero rated',c:'(c) Nil / exempt (non-tax)',d:'(d) Inward reverse charge',e:'(e) Non-GST (non-tax)'}),false);}
-  function details(kind,m){
+  function details(kind,m,category){
     var notes=function(side){return (GST.notes||[]).filter(function(n){return n.side===side&&String(n.sourcePeriod||n.voucherDate||n.date||'').slice(0,7)===m;});};
-    var part={books:['Books: sales bills',function(){return bills(GST.sales,notes('sales'),m);}],r1:['GSTR-1 as filed',function(){return filed1(m);}],'3b':['GSTR-3B as filed',function(){return filed3(m);}],
-      'books-itc':['Books: purchase bills',function(){return bills(GST.books,notes('purchase'),m);}],'2b':['GSTR-2B bills',function(){return bills(GST.portal2b,[],m);}],'3b-itc':['GSTR-3B ITC as filed',function(){return filed3(m,true);}]};
-    var keys=kind==='all'?['books','r1','3b']:[kind];
+    var part={books:['Books: sales bills',function(){return bills(GST.sales,notes('sales'),m,category);}],r1:['GSTR-1 as filed',function(){return filed1(m);}],'3b':['GSTR-3B as filed',function(){return filed3(m);}],
+      'books-itc':['Books: purchase bills',function(){return bills(GST.books,notes('purchase'),m,category);}],'2b':['GSTR-2B bills',function(){return bills(GST.portal2b,[],m,category);}],'3b-itc':['GSTR-3B ITC as filed',function(){return filed3(m,true);}]};
+    var keys=kind==='all'?['books','r1','3b']:kind==='purchase-all'?['books-itc','2b','3b-itc']:[kind];
     var old=document.getElementById('bnxS3d');if(old)old.remove();
     var box=document.createElement('div');box.id='bnxS3d';box.style.cssText='position:fixed;inset:0;z-index:2147483002;background:rgba(0,0,0,.45);padding:3vh 2vw';
-    box.innerHTML='<div style="background:#fff;max-height:92vh;overflow:auto;border-radius:10px;padding:12px"><button type="button" data-close style="float:right">✖ Close</button><h2 style="font-size:16px;margin:0 0 8px">'+mName(m)+' · details</h2>'+keys.map(function(k){return '<h3>'+part[k][0]+'</h3>'+part[k][1]();}).join('')+'</div>';
+    box.innerHTML='<div style="background:#fff;max-height:92vh;overflow:auto;border-radius:10px;padding:12px"><button type="button" data-close style="float:right">✖ Close</button><h2 style="font-size:16px;margin:0 0 8px">'+mName(m)+' · '+e(category||'all')+' · details</h2><p>Books show available invoice records; filed returns show imported summary tables, not reconstructed invoices.</p>'+keys.map(function(k){return '<h3>'+part[k][0]+'</h3>'+part[k][1]();}).join('')+'</div>';
     box.onclick=function(ev){if(ev.target===box||ev.target.hasAttribute('data-close'))box.remove();ev.stopPropagation();};
     document.body.appendChild(box);
   }
   var CSS='#bnxSales3 td[data-d]{cursor:pointer}#bnxSales3 td[data-d]:hover{outline:2px solid #1f4e79;outline-offset:-2px}#bnxSales3 table,#bnxPdf3 table{border-collapse:collapse;width:100%;margin-bottom:6px}#bnxSales3 th,#bnxSales3 td{border:1px solid #555;padding:5px 6px}#bnxSales3 th{background:#fb7c72;color:#fff}#bnxSales3 td.n{text-align:right;white-space:nowrap}#bnxSales3 td.r{text-align:center;font-weight:700}#bnxSales3 .bad{background:#f4cccc;color:#900;font-weight:700}#bnxSales3 .ok{background:#d9ead3}#bnxSales3 tr.tot td{font-weight:700}#bnxSales3 tr.tot td:not(.bad){background:#d9d9d9}#bnxSales3 .find{border-left:5px solid #c00;background:#fdecec;padding:8px 12px;margin:10px 0;max-height:190px;overflow:auto}#bnxSales3 .find.good{border-color:#1e7e34;background:#e8f5ec}#bnxSales3 .find ul{margin:4px 0;padding-left:18px}#bnxSales3 h3{margin:14px 0 6px}#bnxSales3 .vt,#bnxPdf3 .vt{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 0}#bnxSales3 .vt button{padding:7px 14px;border:1px solid #9aa8bd;border-radius:8px;background:#fff;color:#111;font-weight:700;cursor:pointer}#bnxSales3 .vt button.on{background:#1f3864;border-color:#1f3864;color:#fff}#bnxSales3 th{background:#1f3864;color:#fff}#bnxSales3 th.hb{background:#ffe599;color:#111}#bnxSales3 th.h1{background:#f9cb9c;color:#111}#bnxSales3 th.h2{background:#d5a6bd;color:#111}#bnxSales3 th.h3{background:#b6d7a8;color:#111}#bnxSales3 th.hd{background:#a4c2f4;color:#111}#bnxSales3 h3{background:#fc7d72;color:#fff;padding:10px 12px;border-radius:6px;font-size:15px;margin:14px 0 6px}#bnxSales3 th,#bnxSales3 th.hd{background:#3d85c6;color:#fff;border-color:#31719b}#bnxSales3 th.hb,#bnxSales3 th.h1,#bnxSales3 th.h2,#bnxSales3 th.h3{background:#fc7d72;color:#fff;border-color:#e9685c}#bnxSales3 .vt button.on{background:#3d85c6;border-color:#3d85c6}';
-  CSS+='#bnxSales3 h3{background:#fb7c72!important;color:#fff!important}#bnxSales3 th{background:#fb7c72!important;color:#fff!important}#bnxSales3 tr:first-child>th[rowspan]{background:#3d85c6!important}#bnxSales3 th[colspan]{color:#111!important}#bnxSales3 th[colspan]:nth-of-type(2){background:#fce4cd!important}#bnxSales3 th[colspan]:nth-of-type(3){background:#fff2cc!important}#bnxSales3 th[colspan]:nth-of-type(4){background:#a4c2f4!important}#bnxSales3 th[colspan]:nth-of-type(5){background:#fce4cd!important}';
+  CSS+='#bnxSales3{box-sizing:border-box!important;width:100vw!important;max-width:100vw!important;left:0!important;right:0!important}#bnxSales3 [data-body]{min-width:0;max-width:100%;overflow-x:auto}#bnxSales3{overflow-x:hidden!important;margin:0!important}#bnxSales3 table{margin-left:0!important;transform:none!important}#bnxSales3 [data-body] table{min-width:1100px}#bnxSales3 [data-body] table th{white-space:normal!important}#bnxSales3 [data-body] table td{font-size:12px!important}#bnxSales3 h3{background:#fb7c72!important;color:#fff!important}#bnxSales3 th{background:#fb7c72!important;color:#fff!important}#bnxSales3 tr:first-child>th[rowspan]{background:#3d85c6!important}#bnxSales3 th[colspan]{color:#111!important}#bnxSales3 th[colspan]:nth-of-type(2){background:#fce4cd!important}#bnxSales3 th[colspan]:nth-of-type(3){background:#fff2cc!important}#bnxSales3 th[colspan]:nth-of-type(4){background:#a4c2f4!important}#bnxSales3 th[colspan]:nth-of-type(5){background:#fce4cd!important}';
   window.bnxSales3=function(){
     if(typeof GST==='undefined'||!GST.client){alert('Select a client first.');return;}
     var y=+String(GST.period).slice(0,4);if(+String(GST.period).slice(5,7)<4)y--;
@@ -11708,7 +11749,7 @@ var span=function(y){var a=[];for(var i=0;i<12;i++)a.push(new Date(Date.UTC(y,3+
       o.querySelector('[data-y]').onchange=function(){y=+this.value;from=span(y)[0];to=span(y)[11];draw();};
       o.querySelector('[data-from]').onchange=function(){from=this.value;if(to<from)to=from;draw();};
       o.querySelector('[data-to]').onchange=function(){to=this.value;if(from>to)from=to;draw();};};
-    o.onclick=function(ev){var c=ev.target.closest('td[data-d]');if(c){details(c.getAttribute('data-d'),c.getAttribute('data-m'));return;}
+    o.onclick=function(ev){var c=ev.target.closest('td[data-d]');if(c){details(c.getAttribute('data-d'),c.getAttribute('data-m'),c.getAttribute('data-category'));return;}
       var vb=ev.target.getAttribute('data-v');if(vb){view=vb;draw();return;}
       var a=ev.target.getAttribute('data-x');
       if(a==='close')o.remove();
@@ -11719,7 +11760,8 @@ var span=function(y){var a=[];for(var i=0;i<12;i++)a.push(new Date(Date.UTC(y,3+
         fr.onload=function(){setTimeout(function(){fr.contentWindow.focus();fr.contentWindow.print();},200);};
         fr.srcdoc='<!DOCTYPE html><meta charset="utf-8"><title>'+e(title+' - '+GST.client.name)+'</title><style>@page{size:A4 landscape;margin:8mm}body{font:8pt Arial,sans-serif;margin:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}tr{page-break-inside:avoid}'+CSS+'#bnxSales3 .find{max-height:none}</style><div id="bnxSales3"><h2>'+e(title+' · '+GST.client.name)+'</h2>'+o.querySelector('[data-body]').innerHTML+'</div>';
         document.body.appendChild(fr);}};
-    draw();document.body.appendChild(o);
+    document.body.appendChild(o);
+    try { draw(); } catch(err) { console.error("GST comparison",err); o.innerHTML="<button type=button data-x=close>← Back</button><h2>Comparison could not load</h2><p>"+e(err.message)+"</p><button type=button data-retry>Retry</button>"; o.querySelector("[data-retry]").onclick=function(){window.bnxSales3();}; }
   };
   document.addEventListener('keydown',function(ev){var o=document.getElementById('bnxSales3'),d=document.getElementById('bnxS3d');if(ev.key==='Escape'&&d)d.remove();else if(ev.key==='Escape'&&o)o.remove();});
   function place(){
@@ -12041,7 +12083,7 @@ new MutationObserver(run).observe(document.querySelector('.content-area')||docum
     var bar=o.querySelector(':scope > div');if(!bar)return;
     var pad=parseFloat(getComputedStyle(o).paddingTop)||0;
     bar.style.position='sticky';bar.style.top=-pad+'px';bar.style.zIndex='5';
-    [].forEach.call(o.querySelectorAll('table tr:first-child th'),function(c){c.style.top=(bar.offsetHeight-pad)+'px';});
+    [].forEach.call(o.querySelectorAll('table tr:first-child th'),function(c){c.style.position='static';c.style.top='auto';});
     o.classList.toggle('bnx-nofind',hide);
     var b=bar.querySelector('[data-find]');
     if(!b){b=document.createElement('button');b.type='button';b.setAttribute('data-find','1');
@@ -12617,5 +12659,95 @@ html body .page .bnx-pn button{padding:4px 12px;font-size:12px;background:#fff;c
 @media(max-width:600px){html body .page .gst-tools.bnx-boxes:not([hidden]){grid-template-columns:1fr}}
 @media print{html body .page .bnx-pn,html body .page .bnx-help,html body .page .top9{display:none!important}}
 </style>
-</body>
+
+<style id="bnx-full-view-20261225-v2">
+@media screen {
+html body .shell,html body .shell-body,html body .main,html body .content-area{min-width:0;min-height:0;box-sizing:border-box}
+html body .main{flex:1 1 0;max-width:100%;overflow:hidden}
+html body .content-area{flex:1 1 0;overflow:auto!important;overscroll-behavior:contain;scrollbar-gutter:stable;padding-bottom:90px!important}
+html body .page{min-width:0;max-width:100%;box-sizing:border-box}
+html body .page :is(.card,.grid,.gst-tools,.fx-top,.section-h,.tbl-wrap,.table-wrap,.rt-wrap,.bnxp-wrap){min-width:0;max-width:100%;box-sizing:border-box}
+html body .page :is(.tbl-wrap,.table-wrap,.rt-wrap,.bnxp-wrap){overflow-x:auto!important;overscroll-behavior-x:contain}
+html body .page :is(.grid,.gst-tools,.fx-top)>*{min-width:0;max-width:100%}
+html body .page :is(.card,.stat) :is(h2,h3,h4,p){overflow-wrap:anywhere}
+html body .page table :is(th,td){vertical-align:middle;border-color:#c4cfdb!important}
+html body .page table th{line-height:1.35;white-space:normal;overflow-wrap:normal}
+html body .page :is(input,select,textarea){max-width:100%;box-sizing:border-box}
+html body .page .gst-tools>label{max-width:100%;flex-wrap:wrap}
+html body .workspace-header{min-width:0;flex-shrink:0}
+html body .topbar{min-width:0;flex-shrink:0;gap:10px}
+html body .workspace-page-heading{min-width:0;overflow-wrap:anywhere}
+html body .topbar-right{min-width:0;max-width:100%}
+html body #gSearchW{min-width:0}
+html body #gSearch{width:100%;min-width:0;box-sizing:border-box}
+html body .sidebar .nav-label{white-space:normal;line-height:1.3;overflow-wrap:anywhere}
+html body :is(button,a,input,select,textarea):focus-visible{outline:2px solid #2464a0;outline-offset:2px}
+@media(max-width:900px){
+html body .shell{height:100dvh!important;max-height:100dvh!important}
+html body .workspace-header{display:flex;flex-wrap:wrap!important;gap:4px}
+html body .workspace-header>#menuBtn{flex:0 0 44px!important;width:44px!important;min-width:44px!important;padding:8px!important;justify-content:center}
+html body .workspace-header>#bnxTopClient{flex:1 1 0!important;min-width:0!important;max-width:none!important}
+html body .workspace-header>.db-bar{flex:1 0 100%!important;gap:5px 9px!important;padding:5px 10px!important;white-space:normal!important;overflow:visible!important}
+html body .db-bar .db-sync{max-width:100%;white-space:normal}
+html body .topbar{height:auto!important;flex-wrap:wrap!important;padding:8px 10px!important}
+html body .topbar-right{display:flex;flex-wrap:wrap!important;overflow:visible!important;width:100%;gap:6px!important}
+html body #gSearchW{flex:1 1 100%!important;max-width:none!important}
+html body .content-area{padding:10px 10px 100px!important;scrollbar-gutter:auto}
+html body .page :is(.grid,.g2,.g3,.d22-grid,.chart-row,.two-col,.three-col){grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr))!important}
+html body .page .gst-tools>label>input,html body .page .gst-tools>label>select{max-width:100%!important}
+html body .page .gst-tools.bnx-boxes:not([hidden]){grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr))!important}
+html body .page table{font-size:12px}
+html body #bnxTnavBtn{left:10px!important;bottom:12px!important;max-width:48vw;z-index:450!important}
+html body #bnxTools{right:10px!important;bottom:12px!important;max-width:45vw;z-index:450!important}
+html body #bnxLogin .lg-card{max-width:calc(100vw - 20px);max-height:calc(100dvh - 20px);overflow:auto}
+}
+@media(max-width:480px){html body .page .grid{grid-template-columns:minmax(0,1fr)!important}html body .page .fx-top{padding:6px!important}html body .page .gst-tools>label{flex:1 1 140px}html body .page .gst-tools>label>input,html body .page .gst-tools>label>select{width:100%!important}html body .topbar .page-title{font-size:17px!important}}
+}
+</style>
+<style id="bnx-full-viewport-v3">
+@media screen {
+html,body{width:100%!important;max-width:100%!important;margin:0!important;overflow:hidden!important}
+html body .shell{width:100%!important;max-width:100%!important;height:100dvh!important;min-width:0!important}
+html body .shell-body{width:100%!important;max-width:100%!important;min-width:0!important}
+html body .main{width:0!important;flex:1 1 0%!important;min-width:0!important;max-width:100%!important;margin-left:0!important;box-sizing:border-box!important}
+html body .content-area{width:100%!important;max-width:100%!important;min-width:0!important;overflow-y:auto!important;overflow-x:hidden!important;box-sizing:border-box!important}
+html body .workspace-header,html body .topbar,html body #bnxNav{width:100%!important;max-width:100%!important;min-width:0!important;box-sizing:border-box!important;flex-wrap:wrap!important;height:auto!important}
+html body .workspace-header .db-bar{flex:1 1 480px!important;min-width:0!important;max-width:100%!important;flex-wrap:wrap!important;white-space:normal!important;overflow:visible!important}
+html body .workspace-header .db-bar>*{max-width:100%;min-width:0}
+html body .topbar-right{flex:1 1 340px!important;justify-content:flex-end;flex-wrap:wrap!important;min-width:0!important}
+html body #bnxQuick{flex:1 1 500px!important;min-width:0!important;max-width:100%!important;flex-wrap:wrap!important;justify-content:flex-end!important;overflow:visible!important}
+html body .page{width:100%!important;min-width:0!important;max-width:100%!important;box-sizing:border-box!important;overflow-wrap:break-word}
+html body .page :is(.card,.panel,.section,.grid,.gst-tools,.fx-top,.section-h){min-width:0!important;max-width:100%!important;box-sizing:border-box!important}
+html body .page :is(.tbl-wrap,.table-wrap,.rt-wrap,.bnxp-wrap,.wf-scroll,.ca-scroll,.sv,.bnx-fit-table){min-width:0!important;max-width:100%!important;overflow-x:auto!important;box-sizing:border-box!important}
+html body .page .bnx-fit-table{width:100%;margin:0 0 8px}
+html body .page table{max-width:none;box-sizing:border-box}
+html body .page :is(img,canvas,svg){max-width:100%}
+html body .page :is(.gst-tools,.fx-top,.section-h){flex-wrap:wrap!important}
+html body #pg-hsn table{width:100%;min-width:780px}
+html body #pg-hsn table :is(th,td){padding:9px 10px!important}
+@media(max-width:900px){html body .main{width:100%!important;padding:0!important}html body .workspace-header .db-bar{flex-basis:100%!important}html body #bnxQuick{justify-content:flex-start!important}html body .topbar-right{justify-content:flex-start!important}html body .page :is(.grid,.g2,.g3){grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr))!important}}
+}
+</style><script id="bnx-full-viewport-tables">(()=>{function fit(){document.querySelectorAll('.page table').forEach(t=>{if(t.closest('.bnx-fit-table,.tbl-wrap,.table-wrap,.rt-wrap,.bnxp-wrap,.wf-scroll,.ca-scroll,.sv'))return;const p=t.parentElement;if(!p||p.tagName==='TD'||p.tagName==='TH')return;const w=document.createElement('div');w.className='bnx-fit-table';p.insertBefore(w,t);w.appendChild(t);});}let pending=false;function queue(){if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;fit()})}function start(){fit();new MutationObserver(queue).observe(document.querySelector('.content-area'),{childList:true,subtree:true});}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start);else start();})();</script><style id="bnx-dashboard-clear-final">
+@media screen {
+html body .main{display:flex!important;flex-direction:column!important;min-height:0!important}
+html body .content-area{flex:1 1 0!important;min-height:0!important;padding-bottom:24px!important}
+html body #pg-dashboard .d22{padding:12px!important;margin:8px 0!important;border-color:#c8d3df!important}
+html body #pg-dashboard .d22-grid{grid-template-columns:repeat(4,minmax(0,1fr))!important;gap:10px!important}
+html body #pg-dashboard .d22-tile{min-width:0;padding:12px!important;border:1px solid #c8d3df!important;border-left:4px solid #397db6!important;background:#fff!important}
+html body #pg-dashboard .d22-k{font-size:13px!important;color:#334155!important;letter-spacing:0!important;text-transform:none!important;white-space:normal!important}
+html body #pg-dashboard .d22-v{font-size:clamp(18px,1.5vw,25px)!important;white-space:normal!important;overflow-wrap:anywhere!important;line-height:1.25!important}
+html body #pg-dashboard .d22-sub{font-size:12px!important;color:#475569!important;white-space:normal!important;line-height:1.4!important}
+html body #pg-dashboard .fx-bar{margin:10px 0 6px!important;padding:10px 14px!important;min-height:44px;box-sizing:border-box;background:#edf3fa!important;border:1px solid #b9cadd!important;color:#173654!important}
+html body #pg-dashboard .fx-bar b{font-size:15px!important;line-height:1.4}
+html body #pg-dashboard .fx-tg{color:#1f4e79!important;font-weight:700!important}
+html body #pg-dashboard .wf-steps{flex-wrap:wrap!important;overflow:visible!important;gap:8px!important}
+html body #pg-dashboard .wf-steps button{min-height:36px!important;white-space:normal!important}
+html body #bnxKeep{position:static!important;flex:0 0 auto!important;width:100%!important;box-sizing:border-box!important;max-height:25dvh;overflow:auto;gap:8px!important;padding:8px 12px!important}
+html body #bnxKeep :is(button,select){max-width:100%;min-height:32px!important}
+html body #bnxKeep :is(#bnxTnavBtn,#bnxTexp,#bnxTools){position:static!important;inset:auto!important;max-width:100%!important;flex:0 0 auto;box-shadow:none!important}
+@media(max-width:1100px){html body #pg-dashboard .d22-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important}}
+@media(max-width:520px){html body #pg-dashboard .d22-grid{grid-template-columns:minmax(0,1fr)!important}html body #pg-dashboard .fx-bar b{font-size:14px!important}}
+}
+</style><script id="bnx-dashboard-dock-final">(function(){function dock(){var bar=document.getElementById('bnxKeep');if(!bar)return;['bnxTnavBtn','bnxTexp','bnxTools'].forEach(function(id){var b=document.getElementById(id);if(b&&b.parentElement!==bar)bar.appendChild(b);});}setInterval(dock,350);dock();})();</script><script id="bnx-comparison-open-fix">(function(){var open=window.bnxSales3;if(typeof open!=="function")return;window.bnxSales3=function(){try{return open.apply(this,arguments);}catch(err){console.error(err);alert("Unable to open GST comparison: "+err.message);}};document.addEventListener("click",function(ev){var b=ev.target.closest("button.bnx-s3top,button.bnx-s3");if(!b)return;ev.preventDefault();ev.stopImmediatePropagation();window.bnxSales3();},true);})();</script><style>#bnxSales3{position:fixed!important;inset:0!important;z-index:2147483001!important;display:block!important;visibility:visible!important;overflow-y:auto!important;box-sizing:border-box!important}#bnxQuick .bnx-s3top{pointer-events:auto!important;cursor:pointer!important;flex-shrink:0}</style></body>
+<style id="bnx-hide-home-report-summary">#pg-dashboard #rpEmbed,#pg-dashboard > .fx-bar[data-k="reports summary this year"]{display:none!important}</style>
 </html>
