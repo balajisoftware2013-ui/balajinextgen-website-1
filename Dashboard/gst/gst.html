@@ -3094,13 +3094,260 @@ function pageGstr1() {
 /* ═════════ 4. GSTR-9 / GSTR-9C ═════════ */
 function bnxCovered(map, m) { const y = +m.slice(0, 4), mm = +m.slice(5), end = y + '-' + String(Math.ceil(mm / 3) * 3).padStart(2, '0'); return !!(map && m !== end && !map[m] && map[end] && (map[end].quarterly || /quarter|qrmp/i.test(String((GST.client || {}).returnFrequency || '')))); }
 window.bnxCovered = bnxCovered;
+/* BNX annual reconciliation upgrade: document-level amendments and authoritative annual portal 8A. */
+const BNXAnnualFix = (() => {
+  const money = v => {const s=String(v??'').replace(/[₹,\s]/g,'').replace(/^\((.*)\)$/,'-$1');if(!s||s==='-')return 0;if(!/^[+-]?\d+(?:\.\d+)?$/.test(s)||!Number.isFinite(Number(s)))throw Error('Invalid monetary value: '+String(v));return r2(Number(s));};
+  const amt = (v) => Object.fromEntries(H.map(k=>[k,money(v?.[k]||0)]));
+  const delta = (a,b) => addT(addT(zero(),a),b,-1);
+  const nz = t => H.some(k=>Math.abs(t[k]||0)>.005);
+  const norm = x => String(x??'').trim().toUpperCase();
+  const fyDate = d => /^\d{4}-\d{2}-\d{2}$/.test(d||'') ? +d.slice(0,4)-(+d.slice(5,7)<4?1:0) : null;
+  const iso = x => {let s=String(x??'').trim();if(/^\d{4}-\d{2}-\d{2}$/.test(s))return s;let m=s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);if(m)return m[3]+'-'+m[2].padStart(2,'0')+'-'+m[1].padStart(2,'0');return '';};
+  const mo = x => {let s=String(x??'').trim();if(/^\d{6}$/.test(s)&&+s.slice(0,2)>=1&&+s.slice(0,2)<=12)return s.slice(2)+'-'+s.slice(0,2);if(/^\d{4}-\d{2}$/.test(s))return s;return '';};
+  const itemTotal = v => {let t=zero();let items=v.itms||v.items||[v];items.forEach(raw=>{const i=raw.itm_det||raw;addT(t,{txval:money(i.txval??i.taxable??0),iamt:money(i.iamt??i.igst??0),camt:money(i.camt??i.cgst??0),samt:money(i.samt??i.sgst??0),csamt:money(i.csamt??i.cess??0)});});return t;};
+  const docClass = (sec,v) => {
+    if(sec==='b2cs'||sec==='b2cl')return 'B2C';
+    if(sec==='cdnur') {const ty=norm(v.typ||v.sply_ty||v.sup_typ);return /EXP/.test(ty)?(/WOP/.test(ty)?'NONTAX':'REGISTERED'):'B2C';}
+    if(sec==='exp')return /WOP/.test(norm(v.exp_typ))?'NONTAX':'REGISTERED';
+    if(norm(v.rchrg)==='Y')return 'NONTAX';
+    if(/SEWOP|SEZWOP/.test(norm(v.inv_typ)))return 'NONTAX';
+    return 'REGISTERED';
+  };
+  function detailR1(d){
+    const originals=[],amended=[],notes={credit:zero(),debit:zero(),b2c:zero(),other:zero()},issues=[];
+    const sections=['b2b','b2cl','exp','b2cs','cdnr','cdnur'];
+    for(const sec of sections) for(const isAmend of [false,true]){
+      const prop=sec+(isAmend?'a':''),arr=d[prop];if(!Array.isArray(arr))continue;
+      const sink=isAmend?amended:originals;
+      for(const c of arr){
+        const group=sec==='b2cs'?[c]:(c.inv||c.nt||((c.inum||c.nt_num||c.ntnum)?[c]:[]));
+        for(const v0 of group){const v={...v0,exp_typ:v0.exp_typ||c.exp_typ,typ:v0.typ||c.typ};let t=itemTotal(v),cl=docClass(sec,v),note=/^cdn/.test(sec),type=norm(v.ntty||v.nt_typ||v.ntty_cd||'');
+          if(note){if(!/^[CD]/.test(type)){issues.push(prop+': note type missing for '+(v.nt_num||v.ntnum||''));continue;} if(type[0]==='C')t=addT(zero(),t,-1);}
+          let no=norm(note?(v.nt_num||v.ntnum):(v.inum||v.docnum)),date=iso(note?(v.nt_dt||v.dt):(v.idt||v.dt)),oldNo=norm(note?(v.ont_num||v.ontnum||v.ont_num_old):(v.oinum||v.oinv_num)),oldDate=iso(note?(v.ont_dt||v.odt):(v.oidt||v.odt));
+          let party=norm(c.ctin||v.ctin||c.pos||v.pos||''),oldParty=norm(v.octin||c.octin||v.opos||c.opos||party);
+          if(sec==='b2cs'){const m=mo(v.omon||v.month||v.omonth||v.fp||d.fp||d.ret_period);const rate=String(v.ort??v.rt??'');const suffix=[norm(v.typ||'OE'),norm(v.etin||''),rate,String(v.diff_percent??'')].join('|');no=(m||'?')+'|'+norm(v.pos||c.pos)+'|'+suffix;oldNo=(m||'?')+'|'+norm(v.opos||c.opos||v.pos||c.pos)+'|'+suffix;date=m?m+'-01':'';oldDate=date;party='B2CS';oldParty=party;}
+          if(!no){issues.push(prop+': missing document identity');continue;}
+          const doc={sec,prop,no,date,oldNo,oldDate,party,oldParty,cl,t,note,type,period:mo(d.fp||d.ret_period),amend:isAmend};
+          // Original notes use signed values; B2C notes are netted into 4A.
+          sink.push(doc);
+          if(note&&!isAmend){if(cl==='B2C')addT(notes.b2c,t);else if(cl==='REGISTERED')addT(type[0]==='C'?notes.credit:notes.debit,t,type[0]==='C'?-1:1);else addT(notes.other,t);}
+        }
+      }
+    }
+    return {originals,amended,notes,issues,authoritative:true};
+  }
+  const key = d => [d.sec,d.party,d.no,d.date].join('|');
+  const simple = d => [d.sec,d.party,d.no].join('|');
+  function resolveR1(filed,fy){
+    const exact=new Map(),loos=new Map(),audit=[],warnings=[],byMonth={},baseLatest=[];
+    const result={plus:zero(),minus:zero(),b2c:zero(),other:zero(),audit,warnings,byMonth,latest:baseLatest};
+    function alias(d,record){exact.set(key(d),record);let k=simple(d),l=loos.get(k)||new Set();l.add(record);loos.set(k,l);}
+    function known(d){let x=exact.get(key(d));if(x)return x;const set=loos.get(simple(d));return set?.size===1?[...set][0]:null;}
+    function acc(t,cl){if(cl==='B2C')addT(result.b2c,t);else if(cl==='REGISTERED')H.forEach(k=>{const v=t[k]||0;const target=v>=0?result.plus:result.minus;target[k]=r2(target[k]+Math.abs(v));});else addT(result.other,t);}
+    const yend=(fy+1)+'-03',ystart=fy+'-04',nextEnd=(fy+1)+'-11';
+    for(const period of Object.keys(filed||{}).sort()){
+      if(period>nextEnd)break;const f=filed[period]||{},d=f.r1Detail;
+      if(!d){ // PDF-only net differential, never treat as an invoice revision.
+        if(period>=ystart&&period<=yend&&f.r1SummaryAmend){for(const a of f.r1SummaryAmend){
+          if(a.unresolved){warnings.push(period+' '+a.label+': differential columns ambiguous; import JSON');continue;}
+          acc(a.t,a.cl);audit.push({period,section:a.label,status:'PDF_NET_SCOPE_REVIEW',delta:a.t,classification:a.cl});
+          warnings.push(period+' '+a.label+': summary net only; original invoice FY cannot be verified from PDF');}}
+        if(period>=ystart&&period<=yend&&!f.r1SummaryAmend&&/\.pdf$/i.test(f.source||''))warnings.push(period+': re-import the GSTR-1 PDF or JSON to capture amendment sections.');
+        continue;
+      }
+      for(const e of d.issues||[])if(period>=ystart&&period<=yend)warnings.push(period+' '+e);
+      // Group multiple legitimate B2CS rate/POS lines to avoid repeated baselines.
+      const orig=new Map();
+      for(const o of d.originals||[]){let k=key(o),prior=orig.get(k);if(prior&&o.sec==='b2cs')addT(prior.t,o.t);else if(prior){warnings.push(period+' duplicate original '+o.no+'; review');}else orig.set(k,{...o,t:amt(o.t)});}
+      for(const o of orig.values()){let r=known(o);if(!r){r={first:o,last:o,period};baseLatest.push(r);alias(o,r);}else if(!nz(delta(o.t,r.last.t))){/* repeated copy, not another document */}else{warnings.push(period+' repeated original '+o.no+' with changed amount; amendment history required');}}
+      let monthly=zero();
+      for(const a of d.amended||[]){
+        const lookup={...a,no:a.oldNo||a.no,date:a.oldDate||a.date,party:a.oldParty||a.party},rec=known(lookup);
+        let row={period,section:a.prop,party:a.party,originalNo:a.oldNo||a.no,originalDate:a.oldDate||a.date,revisedNo:a.no,revisedDate:a.date,revised:a.t,classification:a.cl};
+        if(!rec){row.status='ORIGINAL_NOT_FOUND';audit.push(row);if(period>=ystart)warnings.push(period+' '+a.prop+' '+row.originalNo+': original invoice not found; no amount assumed');continue;}
+        const change=delta(a.t,rec.last.t);row.previous=rec.last.t;row.delta=change;row.originalDate=rec.first.date||row.originalDate;
+        const originalFY=fyDate(rec.first.date),pr=rec.last;
+        if(pr.cl!==a.cl){row.status='CLASSIFICATION_CHANGED_REVIEW';audit.push(row);warnings.push(period+' '+row.originalNo+': tax classification changed; review manually');rec.last=a;alias(a,rec);continue;}
+        rec.last=a;alias(a,rec);alias(lookup,rec);
+        if(!nz(change)){row.status='NO_CHANGE';audit.push(row);continue;}
+        if(a.cl!=='NONTAX')addT(monthly,change);
+        if(period>=ystart&&period<=yend&&originalFY===fy){row.status='CURRENT_FY';acc(change,a.cl);}
+        else if(originalFY===fy&&period>yend){row.status='NEXT_FY_TABLE_10_11_REVIEW';}
+        else if(period>=ystart&&period<=yend&&originalFY!=null&&originalFY!==fy){row.status='OTHER_FY_REVIEW';}
+        else if(period>=ystart&&period<=yend){row.status='DATE_UNVERIFIED';warnings.push(period+' '+row.originalNo+': original FY not verified');}
+        else row.status='OUTSIDE_FY';
+        audit.push(row);
+      }
+      byMonth[period]=monthly;
+    }
+    return result;
+  }
+  // PDF summaries carry only net differentials, not invoice-level identities.
+  function summaryAmend(tokens){
+    const s=tokens.join(' ').replace(/\u2212/g,'-'), re=/(?:\b9A\s*[-–:]?\s*Amendment|\b9C\s*[-–:]?\s*Amended|\b10\s*[-–:]?\s*(?:Amendment|Amended))/gi;
+    let hits=[...s.matchAll(re)],out=[];
+    for(let i=0;i<hits.length;i++){
+      const start=hits[i].index,stop=Math.min(hits[i+1]?.index??s.length,start+2600),chunk=s.slice(start,stop);
+      const at=chunk.search(/Net\s+Differential\s+(?:amount|value)/i);
+      if(at<0)continue;
+      const header=chunk.slice(0,at), label=header.split(/Amended amount|Total\s+\d/i)[0].slice(0,200);
+      const cl=/reverse charge|without payment|EXPWOP|SEZWOP/i.test(header)&&!/with payment/i.test(header)?'NONTAX':/unregistered|B2C\b|B2CL|B2CS|CDNUR/i.test(header)&&!/registered persons.*B2B/i.test(header)?'B2C':'REGISTERED';
+      const tail=chunk.slice(at).replace(/^.*?\)\s*(?:[-–]\s*Total)?\s*/,'').trim(),values=(tail.match(/(?<!\d)-?[\d,]+\.\d{2}|(?<=\s)-(?=\s)/g)||[]).slice(0,5);
+      if(values.length!==5){out.push({label,cl,unresolved:true});continue;}
+      const t=Object.fromEntries(H.map((k,j)=>[k,money(values[j])]));
+      // PDF 9C label may use credit minus debit: do not assume sign; require JSON for nonzero 9C.
+      out.push({label,cl,t,unresolved:/^9C\b/i.test(label)&&nz(t)});
+    }return out;
+  }
+  // Direct XML reader deliberately ignores sheet dimension: GSTN 8A files may declare header-only dimensions.
+  let zipLoader;
+  async function getZip(){
+    if(window.JSZip)return window.JSZip;
+    if(typeof loadZip==='function')return loadZip();
+    if(!zipLoader)zipLoader=new Promise((ok,fail)=>{const el=document.createElement('script');el.src='https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';el.onload=()=>window.JSZip?ok(window.JSZip):fail(Error('ZIP reader unavailable'));el.onerror=()=>fail(Error('ZIP reader failed to load; check internet connection'));document.head.appendChild(el);}).catch(e=>{zipLoader=null;throw e;});
+    return zipLoader;
+  }
+  async function xlsxRows(file){
+    const zip=await (await getZip()).loadAsync(await file.arrayBuffer()),xml=async path=>{const x=zip.file(path);if(!x)throw Error('Missing workbook part '+path);const doc=new DOMParser().parseFromString(await x.async('string'),'application/xml');if(doc.getElementsByTagName('parsererror').length)throw Error('Invalid Excel XML');return doc;};
+    const els=(n,t)=>Array.from(n.getElementsByTagNameNS('*',t)), txt=(n,t)=>els(n,t).map(x=>x.textContent).join('');
+    const book=await xml('xl/workbook.xml'),rels=await xml('xl/_rels/workbook.xml.rels'),target=new Map(els(rels,'Relationship').map(x=>[x.getAttribute('Id'),x.getAttribute('Target')]));
+    const ss=zip.file('xl/sharedStrings.xml')?els(await xml('xl/sharedStrings.xml'),'si').map(x=>txt(x,'t')):[],out={};
+    for(const sh of els(book,'sheet')){
+      const name=sh.getAttribute('name'),id=sh.getAttribute('r:id')||sh.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships','id'),rel=target.get(id);if(!rel)continue;
+      const path=rel.startsWith('/')?rel.slice(1):rel.startsWith('xl/')?rel:'xl/'+rel,doc=await xml(path),rows=[];
+      for(const row of els(doc,'row')){const rr=[];for(const c of els(row,'c')){const ref=c.getAttribute('r')||'',letters=(ref.match(/^[A-Z]+/i)||[])[0];if(!letters)continue;let ix=0;for(const ch of letters.toUpperCase())ix=ix*26+ch.charCodeAt(0)-64;const t=c.getAttribute('t'),v=els(c,'v')[0]?.textContent??'';rr[ix-1]=t==='s'?ss[+v]:t==='inlineStr'?txt(c,'t'):t==='str'?v:v;}rows[Number(row.getAttribute('r'))-1]=rr;}
+      out[name.trim().toUpperCase()]=rows;
+    }return out;
+  }
+  function get8A(grids,name){
+    const read=grids['READ ME']||grids['README'],notes=grids.NOTES||[],b=grids.B2B||[];
+    const is8a=read&&([...(read.slice(0,7).flat()),...notes.slice(0,8).flat()].some(x=>/GSTR\s*-?\s*8A|Table\s*8A/i.test(String(x||'')))||b.slice(0,12).flat().some(x=>/actual ITC amount considered for 8A/i.test(String(x||''))));
+    if(!is8a)return null;
+    const field=(re)=>{for(const r of read.slice(0,20)){if(!r)continue;let i=r.findIndex(v=>re.test(String(v||'').trim()));if(i>=0)return String(r.slice(i+1).find(x=>String(x??'').trim())||'').trim();}return '';};
+    const gstin=norm(field(/^GSTIN$/i)),fy=Number((field(/^Financial Year$/i).match(/^20\d{2}/)||[])[0]),generated=field(/^Date of generation$/i);
+    if(!/^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9]$/.test(gstin)||!Number.isInteger(fy))throw Error('Table 8A recipient GSTIN / financial year missing');
+    const specs=[['B2B',0,1,2,4,8,9,15,16,17,-1],['B2BA',2,3,4,6,10,11,22,23,24,-1],['B2B-CDNR',0,1,2,5,9,10,21,22,23,3],['B2B-CDNRA',3,4,5,8,12,13,24,25,26,6],['ECO',0,1,2,4,7,8,14,15,16,-1],['ECOA',2,3,4,6,9,10,21,22,23,-1]];
+    const out=[],groups={};
+    function pickHeader(g){return g.findIndex(r=>r&&r.some(v=>/Actual ITC amount considered for 8A Summary computation/i.test(String(v||''))));}
+    for(const spec of specs){
+      let [section,g,n,no,dt,tx,raw,period,av,act,nt]=spec,grid=grids[section];if(!grid&&section.startsWith('B2B-'))grid=grids[section.replace('B2B-','')];if(!grid)continue;
+      let hi=pickHeader(grid);if(hi<0)throw Error('Missing actual ITC columns on '+section);
+      const actualStart=grid[hi].findIndex(v=>/Actual ITC amount considered for 8A Summary computation/i.test(String(v||'')));
+      if(actualStart!==act)throw Error('Changed Table 8A column layout: '+section+' (actual ITC starts at '+(actualStart+1)+')');
+      const h2=grid[hi+1]||[];if(!/Integrated tax/i.test(h2[act]||'')||!/Central tax/i.test(h2[act+1]||'')||!/State/i.test(h2[act+2]||'')||!/Cess/i.test(h2[act+3]||''))throw Error('Unexpected tax-head order in '+section);
+      for(let idx=hi+2;idx<grid.length;idx++){const r=grid[idx];if(!r||!r.some(x=>String(x??'').trim()))continue;
+        const supplier=norm(r[g]),num=String(r[no]??'').trim();if(!supplier||!num)throw Error(section+' row '+(idx+1)+': missing supplier or document number');
+        if(!/^\d{2}[A-Z0-9]{13}$/.test(supplier))throw Error(section+' row '+(idx+1)+': invalid supplier GSTIN');
+        const date=iso(r[dt]),typ=nt<0?'':norm(r[nt]);if(!date)throw Error(section+' row '+(idx+1)+': invalid date');
+        if(nt>=0&&!/^(CN|DN|CREDIT|DEBIT|C|D)/i.test(typ))throw Error(section+' row '+(idx+1)+': credit/debit note type not read');
+        const sign=nt>=0&&/^C/i.test(typ)?-1:1;
+        const vals=[0,1,2,3].map(k=>money(r[act+k])*sign),original=[0,1,2,3].map(k=>money(r[raw+k])*sign);
+        // GSTN's actual columns govern; taxable value is not an annual Table 8A input.
+        out.push({section,row:idx+1,gstin:supplier,name:String(r[n]||''),no:num,date,period:String(r[period]||''),available:String(r[av]||''),type:typ,reason:String(r[act+4]||''),raw:{txval:money(r[tx])*sign,iamt:original[0],camt:original[1],samt:original[2],csamt:original[3]},actual:{txval:0,iamt:vals[0],camt:vals[1],samt:vals[2],csamt:vals[3]}});
+      }
+    }
+    const part=Number((String(name).match(/(?:_|-)(\d+)\.xlsx$/i)||[])[1]||1);
+    return {gstin,fy,generated,part,filename:name,rows:out};
+  }
+  async function import8A(file){
+    if(!/\.xlsx$/i.test(file.name))return null;
+    // filename matching + signature validation. Other workbooks are left to existing importers.
+    if(!/(?:R9[_ -]?8A|GSTR.?8A|TABLE[_ -]?8A)/i.test(file.name))return null;
+    const p=get8A(await xlsxRows(file),file.name);if(!p)throw Error('Not a GST portal Table 8A document workbook');
+    if(!GST.client||p.gstin!==GST.client.gstin)throw Error('Table 8A GSTIN '+p.gstin+' is not the active client');
+    const rec=GST.annual[p.fy]||(GST.annual[p.fy]={});
+    let state=rec.portal8a||{gstin:p.gstin,fy:p.fy,generated:p.generated,parts:{}};
+    if(state.generated&&p.generated&&state.generated!==p.generated){if(p.part!==1)throw Error('Table 8A generation changed — import Part 1 first');state={gstin:p.gstin,fy:p.fy,generated:p.generated,parts:{}};}
+    state.parts[String(p.part)]={file:p.filename,rows:p.rows};
+    rec.portal8a=state;
+    const a=portalTotal(rec);return 'GSTR-9 Table 8A FY '+p.fy+'-'+String(p.fy+1).slice(-2)+' · '+p.rows.length+' documents in part '+p.part+' · '+a.count+' total · official ITC ₹'+inr(a.total.iamt+a.total.camt+a.total.samt+a.total.csamt);
+  }
+  function portalTotal(rec){
+    const p=rec?.portal8a;if(!p)return null;const sum=zero(),rows=[],seen=new Set(),issues=[];
+    const parts=Object.keys(p.parts||{}).map(Number).sort((a,b)=>a-b);
+    for(let i=1;i<=(parts.at(-1)||0);i++)if(!parts.includes(i))issues.push('Missing part '+i);
+    for(const k of parts){for(const r of p.parts[k].rows||[]){
+      const key=[r.section,r.gstin,r.no,r.date,r.period,r.type,JSON.stringify(r.actual),JSON.stringify(r.raw)].join('|');
+      if(seen.has(key)){issues.push('Duplicate document '+r.no+' — review overlapping parts');continue;}seen.add(key);
+      addT(sum,r.actual);rows.push({...r,part:k});}}
+    return {total:sum,rows,count:rows.length,issues,parts,generated:p.generated};
+  }
+  function annualRefFromPages(pages){
+    const rows={};for(const items of pages){const lines=[];for(const it of items){if(!it.str?.trim()||Math.abs(it.transform[1])>1||Math.abs(it.transform[2])>1)continue;const [x,y]=[it.transform[4],it.transform[5]];let l=lines.find(o=>Math.abs(o.y-y)<2);if(!l){l={y,items:[]};lines.push(l);}l.items.push({x,s:it.str.trim()});}
+      for(const l of lines.sort((a,b)=>b.y-a.y)){const a=l.items.sort((a,b)=>a.x-b.x),first=a[0]?.s,desc=a.slice(1,4).map(x=>x.s).join(' ');let rowKey=null;
+        const matches={A:/^Supplies made to un-?registered persons/i,B:/^Supplies made to registered persons/i,C:/^Zero rated supply/i,D:/^Supplies made to SEZ/i,E:/^Deemed Exports/i,F:/^Advances on which tax/i,G:/^Inward supplies on which tax/i,G1:/^Supplies on which e-commerce/i,I:/^Credit notes issued in respect of transactions specified in/i,J:/^Debit notes issued in respect of transactions specified in/i,K:/^Supplies\s*\/\s*tax declared through Amendments/i,L:/^Supplies\s*\/\s*tax reduced through Amendments/i};
+        if(matches[first]&&matches[first].test(desc))rowKey='4'+first;
+        if(!rowKey)continue;
+        const values=a.filter(x=>/^-?[\d,]+\.\d{2}$/.test(x.s)).map(x=>money(x.s));
+        if(values.length===5)rows[rowKey]={txval:values[0],camt:values[1],samt:values[2],iamt:values[3],csamt:values[4]};
+        // Grey cells on export and SEZ: taxable, IGST and cess only.
+        else if(['4C','4D'].includes(rowKey)&&values.length===3)rows[rowKey]={txval:values[0],camt:0,samt:0,iamt:values[1],csamt:values[2]};
+      }
+    }return rows;
+  }
+  function applyAnnual(A,p,ann){
+    const fy=fyOf(p),am=resolveR1(GST.filed1,fy);A.r1AmendAudit=am.audit;A.r1AmendWarnings=am.warnings;A.r1AmendAuto={plus:am.plus,minus:am.minus,b2c:am.b2c,other:am.other};
+    addT(A.t4a,am.b2c);
+    // A manually reviewed override replaces the automatic amounts; never adds twice.
+    A.t4k=Object.assign({},am.plus,ann.adj_4k||{});
+    A.t4l=Object.assign({},am.minus,ann.adj_4l||{});
+    // Imported annual draft reference is explicit and opt-in; keep manual/detailed adjustments distinct.
+    const ref=ann.portal4Reference;
+    A.portal4Reference=ref?.rows||null;A.portal4Use=!!ann.usePortal4;
+    A.table4Computed={t4a:amt(A.t4a),t4b:amt(A.t4b),t4c:amt(A.t4c),t4d:amt(A.t4d),t4g:amt(A.t4g)};
+    if(ann.usePortal4&&ref?.rows){const map={'4A':'t4a','4B':'t4b','4C':'t4c','4D':'t4d','4E':'t4e','4F':'t4f','4G':'t4g','4G1':'t4g1'};for(const [r,k] of Object.entries(map))if(ref.rows[r])A[k]=amt(ref.rows[r]);}
+    A.t4h=zero();['t4a','t4b','t4c','t4d','t4e','t4f','t4g','t4g1'].forEach(k=>addT(A.t4h,A[k]||zero()));
+    A.t4m=addT(addT(addT(addT(zero(),A.t4i||zero(),-1),A.t4j||zero()),A.t4k),A.t4l,-1);
+    A.t4n=addT(addT(zero(),A.t4h),A.t4m);
+    // The monthly sum is retained only as an audit estimate, not substituted for GSTN actual ITC.
+    A.t8aMonthly=amt(A.t8a);const official=portalTotal(ann);A.t8aAudit=official?{rows:official.count,parts:official.parts,generated:official.generated,issues:official.issues}:null;
+    if(official)A.t8a=amt(official.total);
+    else A.t8a.txval=0;
+    A.t8aDiff=official?delta(A.t8aMonthly,A.t8a):null;
+    // 8C must be ITC actually availed in the next FY, not a next-year books-only candidate.
+    A.t8cCandidate=amt(A.split.nextYear);A.t8cAuto=false;
+    A.t8c=Object.assign(zero(),ann.t8c||{});A.t8c.txval=0;
+    if(ann.t8bReviewed)A.t8b=Object.assign(zero(),ann.t8bReviewed);
+    A.t8b.txval=0;
+    A.t8d=delta(delta(A.t8a,A.t8b),A.t8c);
+  }
+  function audit8CSV(){
+    const rec=GST.annual[fyOf(GST.period)]||{},o=portalTotal(rec);if(!o){alert('Import Table 8A document details first.');return;}
+    download(csv([['Source','Part','Row','Supplier GSTIN','Supplier','Document','Date','2B period','ITC availability','Type','Reason','Raw IGST','Raw CGST','Raw SGST','Raw Cess','Actual IGST','Actual CGST','Actual SGST','Actual Cess'],...o.rows.map(r=>[r.section,r.part,r.row,r.gstin,r.name,r.no,r.date,r.period,r.available,r.type,r.reason,r.raw.iamt,r.raw.camt,r.raw.samt,r.raw.csamt,r.actual.iamt,r.actual.camt,r.actual.samt,r.actual.csamt])]),'GSTR9_8A_AUDIT_'+GST.client.gstin+'_FY'+G4.fy()+'.csv','text/csv');
+  }
+  function auditR1CSV(){const a=resolveR1(GST.filed1,fyOf(GST.period));download(csv([['Return period','Section','Supplier/recipient','Original no','Original date','Revised no','Revised date','Status','Taxable difference','IGST difference','CGST difference','SGST difference','Cess difference'],...a.audit.map(r=>[r.period,r.section,r.party,r.originalNo,r.originalDate,r.revisedNo,r.revisedDate,r.status,r.delta?.txval,r.delta?.iamt,r.delta?.camt,r.delta?.samt,r.delta?.csamt])]),'GSTR1_AMENDMENT_AUDIT_'+GST.client.gstin+'_FY'+G4.fy()+'.csv','text/csv');}
+  function t4Panel(A){
+    const fy=fyOf(GST.period),ann=GST.annual[fy]||{},ref=A.portal4Reference;
+    const F=['Taxable','IGST','CGST','SGST','Cess'],field=(key,lab)=>'<div class="gst-tools"><strong>'+lab+'</strong>'+H.map((k,i)=>'<label>'+F[i]+' <input style="width:112px" type="number" step="0.01" value="'+(ann[key]?.[k]??'')+'" placeholder="Auto" onchange="G4.setAnn(GST.period,\''+key+'.'+k+'\',this.value)"></label>').join('')+' <button onclick="G4.resetAnnualOverride(\''+key+'\')">Use auto</button></div>';
+    return '<div class="gst-tools"><button onclick="G4.uploadReturns()">Upload GSTR-1 / GSTR-9 reference</button><button onclick="BNXAnnualFix.auditR1CSV()">Download amendment audit</button>'+(ref?'<button onclick="G4.togglePortal4()">'+(ann.usePortal4?'Use calculated GSTR-1 values':'Use portal draft Table 4 baseline')+'</button>':'')+'</div>'+
+      '<div class="notif '+(A.r1AmendWarnings?.length?'warn':'')+'">'+(A.r1AmendWarnings?.length?A.r1AmendWarnings.length+' amendment review issue(s). ': '')+'GSTR-1 amendments use revised less last known declared value; unresolved originals are not assumed.'+(ann.usePortal4?' Portal draft baseline active; amendments remain separately reviewed.':'')+'</div>'+
+      (ref?'<details><summary>Compare imported annual portal baseline vs calculated GSTR-1</summary>'+tbl(['Row','Taxable delta','IGST delta','CGST delta','SGST delta','Cess delta'],Object.entries({'4A':'t4a','4B':'t4b','4C':'t4c','4D':'t4d','4G':'t4g'}).filter(([r])=>ref[r]).map(([r,k])=>row5(r,delta(ref[r],A.table4Computed[k]))))+'</details>':'')+
+      '<details><summary>Amendment audit / reviewed manual 4K and 4L</summary>'+field('adj_4k','4K increase')+field('adj_4l','4L reduction')+(A.r1AmendWarnings?.length?'<div class="notif warn">'+A.r1AmendWarnings.slice(0,30).map(esc).join('<br>')+'</div>':'')+
+      tbl(['Return period','Section','Original','Revised','Status','Taxable difference','IGST','CGST','SGST','Cess'],(A.r1AmendAudit||[]).filter(x=>x.status!=='OUTSIDE_FY').slice(0,150).map(r=>[esc(r.period),esc(r.section),esc(r.originalNo||'—'),esc(r.revisedNo||'—'),esc(r.status),r.delta?.txval??null,r.delta?.iamt??null,r.delta?.camt??null,r.delta?.samt??null,r.delta?.csamt??null]))+'</details>';
+  }
+  function t8Panel(A){
+    const F=['Taxable','IGST','CGST','SGST','Cess'],a=A.t8aAudit;
+    return '<div class="gst-tools"><button class="btn btn-blue" onclick="G4.uploadReturns()">Upload GST Portal Table 8A ZIP / Excel</button><button onclick="BNXAnnualFix.audit8CSV()">Download Table 8A invoice audit</button></div>'+
+      '<div class="notif '+(!a||a.issues.length?'warn':'')+'">'+(a?'Portal Table 8A imported: '+a.rows+' documents, part(s) '+a.parts.join(', ')+'. Actual ITC amounts, including signed notes and amendment differences.'+(a.issues.length?' Review: '+a.issues.map(esc).join('; '):' Verify all parts and total against GST portal.'):'Estimated monthly GSTR-2B only. Import the official annual Table 8A document Excel/ZIP to reconcile authoritative ITC.')+'</div>'+
+      (A.t8aDiff?tbl(['Comparison','Taxable','IGST','CGST','SGST','Cess'],[row5('Monthly 2B (unadjusted reference)',A.t8aMonthly),row5('Monthly 2B less portal 8A',{...A.t8aDiff,txval:0})]):'')+
+      '<div class="notif warn">8C is recorded only after verifying ITC actually availed in the next FY; next-year purchase-book candidate (not assumed claimed): '+H.slice(1).map((k,i)=>F[i+1]+' ₹'+inr(A.t8cCandidate[k])).join(' · ')+'</div>';
+  }
+  return {amt,delta,detailR1,resolveR1,summaryAmend,xlsxRows,get8A,import8A,portalTotal,annualRefFromPages,applyAnnual,audit8CSV,auditR1CSV,t4Panel,t8Panel};
+})();
+window.BNXAnnualFix=BNXAnnualFix;
+G4.resetAnnualOverride=function(key){const a=GST.annual[fyOf(GST.period)];if(a)delete a[key];drawGST();};
+G4.togglePortal4=function(){const a=GST.annual[fyOf(GST.period)];if(!a?.portal4Reference)return; a.usePortal4=!a.usePortal4;drawGST();};
+
 function annual(p) {
-  const months = fyMonths(p), A = { t4a: zero(), t4b: zero(), t4g: zero(), t4i: zero(), t5: zero(), t5ng: zero(), t4c: zero(), t4d: zero(), t5a: zero(), t5b: zero(), t5rc: zero(), t5eco: zero(), t6a: zero(), t7: zero(), t8a: zero(), t6oth: zero(), pay: { i: 0, c: 0, s: 0, x: 0 }, paidCash: { i: 0, c: 0, s: 0, x: 0 }, src: { filed: 0, books: 0 }, months: [] };
+  const months = fyMonths(p), A = { t4a: zero(), t4b: zero(), t4g: zero(), t4g1:zero(), t4e:zero(), t4f:zero(), t4i: zero(), t4j:zero(), t5: zero(), t5ng: zero(), t4c: zero(), t4d: zero(), t5a: zero(), t5b: zero(), t5rc: zero(), t5eco: zero(), t6a: zero(), t7: zero(), t8a: zero(), t6oth: zero(), pay: { i: 0, c: 0, s: 0, x: 0 }, paidCash: { i: 0, c: 0, s: 0, x: 0 }, src: { filed: 0, books: 0 }, months: [] };
   months.forEach(m => {
     const f1 = GST.filed1[m];
-    if (f1 && f1.sec) { const S = f1.sec; ['b2cs', 'b2cl'].forEach(k => S[k] && addT(A.t4a, S[k])); S.b2b && addT(A.t4b, S.b2b); /* export / SEZ: with tax → 4C / 4D, without tax → 5A / 5B */ S.sez && addT(S.sez.iamt ? A.t4d : A.t5b, S.sez); S.exp && addT(S.exp.iamt ? A.t4c : A.t5a, S.exp); S.b2brc && addT(A.t5rc, S.b2brc); ['cdnr', 'cdnur'].forEach(k => S[k] && addT(A.t4i, S[k])); if (S.nil) { const e3 = ((GST.filed3b[m] || {}).o || {}).e, ng = r2(Math.max(0, Math.min(S.nil.txval, (e3 && e3.txval) || 0))); addT(A.t5, S.nil); A.t5.txval = r2(A.t5.txval - ng); A.t5ng.txval = r2(A.t5ng.txval + ng); } A.src.r1filed = (A.src.r1filed || 0) + 1; A.months.push({ m, r1: 'filed' }); }
+    if (f1 && f1.sec) { const S = f1.sec; ['b2cs', 'b2cl'].forEach(k => S[k] && addT(A.t4a, S[k])); S.b2b && addT(A.t4b, S.b2b); /* export / SEZ: with tax → 4C / 4D, without tax → 5A / 5B */ S.sez && addT(S.sez.iamt ? A.t4d : A.t5b, S.sez); S.exp && addT(S.exp.iamt ? A.t4c : A.t5a, S.exp); S.b2brc && addT(A.t5rc, S.b2brc); if(f1.r1Detail){ const N=f1.r1Detail.notes||{};addT(A.t4i,N.credit||zero());addT(A.t4j,N.debit||zero());addT(A.t4a,N.b2c||zero()); } else {
+      // Historical summary imports store notes as net credits. Preserve sign head-wise.
+      for(const k of ['cdnr','cdnur'])if(S[k])H.forEach(h=>{const v=S[k][h]||0;if(k==='cdnur')A.t4a[h]=r2(A.t4a[h]-v);else if(v>=0)A.t4i[h]=r2(A.t4i[h]+v);else A.t4j[h]=r2(A.t4j[h]-v);});
+    } if (S.nil) { const e3 = ((GST.filed3b[m] || {}).o || {}).e, ng = r2(Math.max(0, Math.min(S.nil.txval, (e3 && e3.txval) || 0))); addT(A.t5, S.nil); A.t5.txval = r2(A.t5.txval - ng); A.t5ng.txval = r2(A.t5ng.txval + ng); } A.src.r1filed = (A.src.r1filed || 0) + 1; A.months.push({ m, r1: 'filed' }); }
     else if (!bnxCovered(GST.filed1, m)) { GST.sales.filter(r => inMonth(r, m)).forEach(r => r.items.forEach(i => { const sp = split3(i), t = { txval: sp.tx, iamt: i.igst, camt: i.cgst, samt: i.sgst, csamt: i.cess }; if (sp.tx || i.igst || i.cgst || i.sgst || i.cess) addT(String(r.pos) === '96' && !r.gstin ? (i.igst ? A.t4c : A.t5a) : (r.gstin ? A.t4b : A.t4a), t); A.t5.txval = r2(A.t5.txval + sp.ex); A.t5ng.txval = r2(A.t5ng.txval + sp.ng); }));
-      GST.notes.filter(n => n.side === 'sales' && nP(n) === m).forEach(n => n.items.forEach(i => addT(A.t4i, { txval: i.taxable, iamt: i.igst, camt: i.cgst, samt: i.sgst, csamt: i.cess })));
+      GST.notes.filter(n => n.side === 'sales' && nP(n) === m).forEach(n => n.items.forEach(i => {const t={txval:i.taxable,iamt:i.igst,camt:i.cgst,samt:i.sgst,csamt:i.cess},dn=/^D/i.test(n.kind||n.type||'');if(!n.gstin)addT(A.t4a,t,dn?1:-1);else addT(dn?A.t4j:A.t4i,t);}));
       if (GST.sales.some(r => inMonth(r, m))) A.months.push({ m, r1: 'books' }); }
     GST.portal2b.filter(r => inMonth(r, m)).forEach(r => r.items.forEach(i => addT(A.t8a, { txval: i.taxable, iamt: i.igst, camt: i.cgst, samt: i.sgst, csamt: i.cess })));
     const f = GST.filed3b[m], b = books3B(m);
@@ -3119,10 +3366,10 @@ function annual(p) {
     A.t7j = addT(addT(zero(), A.t6a), A.t7, -1);
   A.split = itcSplit(p); A.t6a1 = A.split.prevYear; A.t6a2 = addT(addT(zero(), A.t6a), A.t6a1, -1); A.t7j = addT(addT(zero(), A.t6a2), A.t7, -1);
   A.t8b = A.t6oth; A.t8cAuto = !ann.t8c; A.t8c = Object.assign(zero(), ann.t8c || A.split.nextYear);
-  A.t8d = addT(addT(zero(), A.t8a), A.t8b, -1); addT(A.t8d, A.t8c, -1);
+  BNXAnnualFix.applyAnnual(A,p,ann);
   A.taxableTurn = r2(A.t4n.txval - A.t4g.txval); A.noTax = r2(['t5a', 't5b', 't5rc', 't5eco', 't5', 't5ng'].reduce((q, k) => q + A[k].txval, 0)); A.turnover = r2(A.taxableTurn + A.noTax);   /* RCM inward (4G) is not your turnover */ A.ann = ann; return A;
 }
-G4.setAnn = function (p, k, v) { const fy = fyOf(p); const a = GST.annual[fy] || (GST.annual[fy] = {}); if (k.indexOf('.') > 0) { const [r, c] = k.split('.'); a[r] = a[r] || zero(); a[r][c] = r2(v); } else a[k] = r2(v); drawGST(); };
+G4.setAnn = function (p, k, v) { const fy = fyOf(p); const a = GST.annual[fy] || (GST.annual[fy] = {}); if (k.indexOf('.') > 0) { const [r, c] = k.split('.'); if (r==='adj_4k'||r==='adj_4l'){a[r]=a[r]||{};if(String(v).trim()==='')delete a[r][c];else if(Number.isFinite(Number(v))&&Number(v)>=0)a[r][c]=r2(v);}else{a[r]=a[r]||zero();a[r][c]=r2(v);} } else a[k] = r2(v); drawGST(); };
 const row5 = (l, o) => [l, o.txval, o.iamt, o.camt, o.samt, o.csamt];
 Object.assign(G4, { gstr1, books3B, hsnTable, docSummary, tbl });  /* exposed for the portal layer */
 /* month-wise gap check: which months of the year have no data */
@@ -3153,14 +3400,14 @@ function page9() {
     + '<div class="section-h"><div><h2>GSTR-9 — Annual Return · FY ' + fy + '</h2><p>Updates by itself from the latest data: Table 4 from ' + (A.src.r1filed || 0) + ' filed GSTR-1 (books for the rest) · ITC and Table 9 from ' + A.src.filed + ' filed GSTR-3B (books for the rest) · 8A from GSTR-2B. Upload or drop the filed returns to replace book figures. Updated ' + new Date().toLocaleTimeString('en-IN') + '.</p></div></div>'
     + '<button type="button" class="top9" onclick="G4.top9()">▼ Show / ▲ hide summary</button>' + gap9(p)
     + '<div class="grid g4">' + stat('Turnover (4N − 4G + 5)', inr(A.turnover)) + stat('ITC availed (6A)', inr(tot(A.t6a)), '', 'green') + stat('ITC as per 2B (8A)', inr(tot(A.t8a)), '', 'blue') + stat('8D difference (8A − 8B − 8C)', inr(tot(A.t8d)), tot(A.t8d) < 0 ? 'ITC availed is more than 2B — check' : 'ITC in 2B not availed', tot(A.t8d) < 0 ? 'red' : 'gold') + '</div>'
-    + '<h3>Pt II · Table 4 — outward supplies on which tax is payable</h3>' + tbl(H5, [row5('4A Supplies to unregistered persons (B2C)', A.t4a), row5('4B Supplies to registered persons (B2B)', A.t4b), row5('4C Exports with tax', A.t4c), row5('4D SEZ supplies with tax', A.t4d), row5('4G Inward supplies on reverse charge', A.t4g), row5('4I Credit notes (−)', A.t4i), row5('4K Amendments (+)', A.t4k), row5('4L Amendments (−)', A.t4l), Object.assign(row5('4N Total', A.t4n), { _cls: 'total-row' })])
+    + '<h3>Pt II · Table 4 — outward supplies on which tax is payable</h3>' + tbl(H5, [row5('4A Supplies to unregistered persons (B2C)', A.t4a), row5('4B Supplies to registered persons (B2B)', A.t4b), row5('4C Exports with tax', A.t4c), row5('4D SEZ supplies with tax', A.t4d), row5('4E Deemed exports', A.t4e), row5('4F Advances not yet invoiced', A.t4f), row5('4G Inward supplies on reverse charge', A.t4g), row5('4G1 ECO liability', A.t4g1), Object.assign(row5('4H Subtotal',A.t4h),{_cls:'total-row'}), row5('4I Credit notes (−)', A.t4i), row5('4J Debit notes (+)', A.t4j), row5('4K Amendments (+)', A.t4k), row5('4L Amendments (−)', A.t4l), row5('4M Net adjustments', A.t4m), Object.assign(row5('4N Total', A.t4n), { _cls: 'total-row' })]) + BNXAnnualFix.t4Panel(A)
     + '<h3>Table 5 — outward supplies with no tax payable</h3>' + tbl(H5, [row5('5A Exports without tax', A.t5a), row5('5B SEZ supplies without tax', A.t5b), row5('5C Reverse charge supplies (buyer pays)', A.t5rc), row5('5C1 E-commerce operator pays tax u/s 9(5)', A.t5eco), row5('5D/5E Exempted / nil rated', A.t5), row5('5F Non-GST supply', A.t5ng), Object.assign(row5('5M Total on which tax is not payable', { txval: A.noTax, iamt: 0, camt: 0, samt: 0, csamt: 0 }), { _cls: 'total-row' }), Object.assign(row5('5N Total turnover (4N + 5M − 4G)', { txval: A.turnover, iamt: r2(A.t4n.iamt - A.t4g.iamt), camt: r2(A.t4n.camt - A.t4g.camt), samt: r2(A.t4n.samt - A.t4g.samt), csamt: r2(A.t4n.csamt - A.t4g.csamt) }), { _cls: 'total-row' })])
     + '<div class="gst-tools"><label>Sales through Swiggy / Zomato etc. u/s 9(5), to move from 5D / 5F to 5C1 ₹ <input type="number" value="' + (A.ann.eco95 || '') + '" onchange="G4.setAnn(GST.period,\'eco95\',this.value)" style="width:140px"></label></div>'
     + '<h3>Pt III · Table 6 — ITC availed <small style="font-weight:400;color:var(--text3)">(split from <a href="#" onclick="showPage(\'itcmap\');return false">ITC mapping</a>)</small></h3>' + (function () { const S = A.split, b6 = addT(addT(addT(addT(addT(zero(), S.inputs), S.services), S.capital), S.rcmUnreg), S.rcmReg), j = addT(addT(zero(), A.t6a2), b6, -1);
         return tbl(H5, [row5('6A ITC availed in GSTR-3B (4A)', A.t6a), row5('6A1 ITC of preceding FY availed in this FY', A.t6a1), row5('6A2 Net ITC of this FY (6A − 6A1)', A.t6a2), row5('6B Inputs', S.inputs), row5('6B Capital goods', S.capital), row5('6B Input services', S.services), row5('6C RCM — unregistered suppliers', S.rcmUnreg), row5('6D RCM — registered suppliers', S.rcmReg), Object.assign(row5('6J Difference (6A2 − 6B to 6H)', j), { _cls: Math.abs(j.iamt + j.camt + j.samt) > 1 ? 'mismatch total-row' : 'total-row' })]); })()
     + '<h3>Table 7 — ITC reversed / ineligible</h3>' + tbl(H5, [row5('7A–7E Reversed in GSTR-3B 4B(1) (rules 37/39/42/43, Sec 17(5))', A.t7), row5('Blocked 17(5) ITC found in books (kept out of 3B)', A.split.blocked), Object.assign(row5('7J Net ITC available (6O − 7I, without 6A1)', A.t7j), { _cls: 'total-row' })])
-    + '<h3>Table 8 — ITC as per GSTR-2B vs availed</h3>' + tbl(H5, [row5('8A ITC as per GSTR-2B', A.t8a), row5('8B ITC availed on B2B invoices (6B + 6H)', A.t8b), row5('8C ITC of this FY availed next FY (Apr–Nov)' + (A.t8cAuto ? ' — auto from books' : ' — typed'), A.t8c), Object.assign(row5('8D Difference', A.t8d), { _cls: 'total-row' })])
-    + '<div class="gst-tools"><label>8C IGST <input type="number" value="' + ((A.ann.t8c || {}).iamt || '') + '" onchange="G4.setAnn(GST.period,\'t8c.iamt\',this.value)" style="width:100px"></label><label>8C CGST <input type="number" value="' + ((A.ann.t8c || {}).camt || '') + '" onchange="G4.setAnn(GST.period,\'t8c.camt\',this.value)" style="width:100px"></label><label>8C SGST <input type="number" value="' + ((A.ann.t8c || {}).samt || '') + '" onchange="G4.setAnn(GST.period,\'t8c.samt\',this.value)" style="width:100px"></label></div>'
+    + '<h3>Table 8 — ITC as per GSTR-2B vs availed</h3>' + tbl(H5, [row5('8A '+(A.t8aAudit?'Official portal document ITC':'Estimated monthly GSTR-2B'), A.t8a), row5('8B ITC availed — review against applicable 6B', A.t8b), row5('8C ITC of this FY actually availed next FY — reviewed', A.t8c), Object.assign(row5('8D Difference', A.t8d), { _cls: 'total-row' })]) + BNXAnnualFix.t8Panel(A)
+    + '<div class="gst-tools"><label>8C IGST <input type="number" value="' + ((A.ann.t8c || {}).iamt || '') + '" onchange="G4.setAnn(GST.period,\'t8c.iamt\',this.value)" style="width:100px"></label><label>8C CGST <input type="number" value="' + ((A.ann.t8c || {}).camt || '') + '" onchange="G4.setAnn(GST.period,\'t8c.camt\',this.value)" style="width:100px"></label><label>8C SGST <input type="number" value="' + ((A.ann.t8c || {}).samt || '') + '" onchange="G4.setAnn(GST.period,\'t8c.samt\',this.value)" style="width:100px"></label><label>8C Cess <input type="number" value="' + ((A.ann.t8c || {}).csamt || '') + '" onchange="G4.setAnn(GST.period,\'t8c.csamt\',this.value)" style="width:100px"></label></div>'
     + '<h3>Pt IV · Table 9 — tax payable and paid</h3>' + tbl(['Head', 'Tax payable', 'Paid in cash (est.)', 'Paid through ITC (est.)'], [['IGST', A.pay.i, A.paidCash.i, r2(A.pay.i - A.paidCash.i)], ['CGST', A.pay.c, A.paidCash.c, r2(A.pay.c - A.paidCash.c)], ['SGST / UTGST', A.pay.s, A.paidCash.s, r2(A.pay.s - A.paidCash.s)], ['Cess', A.pay.x, A.paidCash.x, r2(A.pay.x - A.paidCash.x)]])
     + (function () { const fm = fyMonths(p), o = hsnSummary(fm, 'sales'), i = hsnSummary(fm, 'purchase');
         return '<h3>Pt VI · Table 17 — HSN of outward supplies (FY)</h3>' + hsnTable(Object.keys(o.missing).length ? o.all.concat(o.gap) : o.all) + (Object.keys(o.missing).length ? '<div class="notif warn"><span>' + Object.keys(o.missing).length + ' sold items without HSN — fix on the <a href="#" onclick="showPage(\'hsn\');return false">HSN page</a>.</span></div>' : '')
@@ -3189,7 +3436,7 @@ function page9C() {
 G4.annual = annual; G4.fy = () => fyOf(GST.period) + '-' + String(fyOf(GST.period) + 1).slice(-2);
 const csv = rows => rows.map(r => r.map(v => { v = v == null ? '' : String(v); if (/^[=+@\-]/.test(v) && isNaN(Number(v))) v = "'" + v; return '"' + v.replace(/"/g, '""') + '"'; }).join(',')).join('\r\n');
 G4.dl9 = function () { const A = annual(GST.period), R = (t, o) => [t, o.txval, o.iamt, o.camt, o.samt, o.csamt];
-  download(csv([['GSTR-9 workpaper', GST.client.gstin, 'FY ' + G4.fy()], ['Table', 'Taxable', 'IGST', 'CGST', 'SGST', 'Cess'], R('4A', A.t4a), R('4B', A.t4b), R('4C', A.t4c), R('4D', A.t4d), R('4G', A.t4g), R('4I', A.t4i), R('4N', A.t4n), R('5A', A.t5a), R('5B', A.t5b), R('5C', A.t5rc), R('5C1', A.t5eco), R('5D/5E', A.t5), R('5F', A.t5ng), R('6A', A.t6a), R('7', A.t7), R('7J', A.t7j), R('8A', A.t8a), R('8B', A.t8b), R('8C', A.t8c), R('8D', A.t8d), [], ['Table 9', 'Payable', 'Cash', 'ITC'], ['IGST', A.pay.i, A.paidCash.i, r2(A.pay.i - A.paidCash.i)], ['CGST', A.pay.c, A.paidCash.c, r2(A.pay.c - A.paidCash.c)], ['SGST', A.pay.s, A.paidCash.s, r2(A.pay.s - A.paidCash.s)], ['Cess', A.pay.x, A.paidCash.x, r2(A.pay.x - A.paidCash.x)]]), 'GSTR9_' + GST.client.gstin + '_FY' + G4.fy() + '.csv', 'text/csv'); };
+  download(csv([['GSTR-9 workpaper', GST.client.gstin, 'FY ' + G4.fy()], ['Table', 'Taxable', 'IGST', 'CGST', 'SGST', 'Cess'], R('4A', A.t4a), R('4B', A.t4b), R('4C', A.t4c), R('4D', A.t4d), R('4G', A.t4g), R('4I', A.t4i), R('4J', A.t4j), R('4K',A.t4k),R('4L',A.t4l),R('4M',A.t4m),R('4N', A.t4n), R('5A', A.t5a), R('5B', A.t5b), R('5C', A.t5rc), R('5C1', A.t5eco), R('5D/5E', A.t5), R('5F', A.t5ng), R('6A', A.t6a), R('7', A.t7), R('7J', A.t7j), R('8A', A.t8a), R('8B', A.t8b), R('8C', A.t8c), R('8D', A.t8d), [], ['Table 9', 'Payable', 'Cash', 'ITC'], ['IGST', A.pay.i, A.paidCash.i, r2(A.pay.i - A.paidCash.i)], ['CGST', A.pay.c, A.paidCash.c, r2(A.pay.c - A.paidCash.c)], ['SGST', A.pay.s, A.paidCash.s, r2(A.pay.s - A.paidCash.s)], ['Cess', A.pay.x, A.paidCash.x, r2(A.pay.x - A.paidCash.x)]]), 'GSTR9_' + GST.client.gstin + '_FY' + G4.fy() + '.csv', 'text/csv'); };
 /* Fill the official GSTR-9 offline tool (.xlsm): only input cells are written; macros, formulas and formats stay. */
 G4.xlsmOpen = async function (buf) {
   const zip = await window.JSZip.loadAsync(buf), read = f => zip.file(f).async('string');
@@ -3214,7 +3461,7 @@ G4.fill9 = async function (buf, A, gstin, fy) {
   const block = (cells, row, cols, o, keys, label) => { if (keys.some(k => num(o[k]) < 0)) { skipped.push(label + ' is negative'); return; } if (!keys.some(k => num(o[k]))) return; keys.forEach((k, i) => cells[cols[i] + row] = num(o[k])); };
   await put('Home', { B7: gstin, D7: fy });
   const c4 = {}, F = ['F', 'G', 'H', 'I', 'J'], K = ['txval', 'camt', 'samt', 'iamt', 'csamt'];
-  [[7, 't4a', '4A'], [8, 't4b', '4B'], [13, 't4g', '4G'], [16, 't4i', '4I'], [18, 't4k', '4K'], [19, 't4l', '4L']].forEach(q => block(c4, q[0], F, A[q[1]], K, q[2]));
+  [[7, 't4a', '4A'], [8, 't4b', '4B'], [13, 't4g', '4G'], [16, 't4i', '4I'], [17, 't4j', '4J'], [18, 't4k', '4K'], [19, 't4l', '4L']].forEach(q => block(c4, q[0], F, A[q[1]], K, q[2]));
   [[9, 't4c', '4C'], [10, 't4d', '4D']].forEach(q => block(c4, q[0], ['F', 'I', 'J'], A[q[1]], ['txval', 'iamt', 'csamt'], q[2]));
   await put('4 Outward', c4);
   const c5 = {}; [[7, 't5a', '5A'], [8, 't5b', '5B'], [9, 't5rc', '5C'], [10, 't5eco', '5C1'], [11, 't5', '5D'], [13, 't5ng', '5F']].forEach(q => block(c5, q[0], ['D'], A[q[1]], ['txval'], q[2]));
@@ -3313,7 +3560,8 @@ function parseR1Tokens(toks) {
     const seg = f0 < 0 ? [] : tk.slice(f0).filter(t => VAL.test(t)).map(t => t === '-' ? 0 : Number(t.replace(/,/g, '')));
     if (!seg.length) return; const v = seg.slice(0, 5); while (v.length < 5) v.push(0);
     f.sec[h.k] = { txval: v[0], iamt: v[1], camt: v[2], samt: v[3], csamt: v[4] }; });
-  ['cdnr', 'cdnur'].forEach(k => { if (f.sec[k]) H.forEach(c => f.sec[k][c] = Math.abs(f.sec[k][c])); });
+  ['cdnr','cdnur'].forEach(k=>{if(f.sec[k])H.forEach(c=>f.sec[k][c]=-f.sec[k][c]);});
+  f.r1SummaryAmend=BNXAnnualFix.summaryAmend(toks);
   const g = S.match(GSTIN_RE); f.gstin = g ? g[0] : ''; f.period = periodFromText(S);
   const evidence = S.match(/\b(?:ARN|Acknowledg(?:e)?ment Reference Number|Application Reference Number)\s*[:\-]?\s*([A-Z]{2}\s*(?:\d\s*){12}[A-Z])\b/i);
   f.arn = evidence ? evidence[1].replace(/\s/g,'').toUpperCase() : '';
@@ -3330,11 +3578,11 @@ function parseR1Json(j) {
   (d.exp || []).forEach(c => (c.inv || []).forEach(v => (v.itms || []).forEach(x => put('exp', det(x)))));
   (d.b2cs || []).forEach(x => put('b2cs', det(x)));
   const nil = d.nil && (d.nil.inv || d.nil); (Array.isArray(nil) ? nil : []).forEach(x => put('nil', { txval: (+x.nil_amt || 0) + (+x.expt_amt || 0) + (+x.ngsup_amt || 0) }));
-  (d.cdnr || []).forEach(c => (c.nt || []).forEach(n => (n.itms || []).forEach(x => put('cdnr', det(x), n.ntty === 'D' ? -1 : 1))));
-  (d.cdnur || []).forEach(n => (n.itms || []).forEach(x => put('cdnur', det(x), n.ntty === 'D' ? -1 : 1)));
+  (d.cdnr || []).forEach(c => (c.nt || []).forEach(n => (n.itms || []).forEach(x => put('cdnr', det(x), /^D/i.test(n.ntty||n.nt_typ||'') ? -1 : 1))));
+  (d.cdnur || []).forEach(n => (n.itms || []).forEach(x => put('cdnur', det(x), /^D/i.test(n.ntty||n.nt_typ||'') ? -1 : 1)));
   (d.at || []).forEach(a => (a.itms || []).forEach(x => put('at', { txval: +x.ad_amt || 0, iamt: +x.iamt || 0, camt: +x.camt || 0, samt: +x.samt || 0, csamt: +x.csamt || 0 })));
   (d.txpd || []).forEach(a => (a.itms || []).forEach(x => put('atadj', { txval: +x.ad_amt || 0, iamt: +x.iamt || 0, camt: +x.camt || 0, samt: +x.samt || 0, csamt: +x.csamt || 0 })));
-  const fpv = String(d.fp || d.ret_period || ''); return { sec, invoices: inv, gstin: d.gstin || '', period: /^\d{6}$/.test(fpv) ? fpv.slice(2) + '-' + fpv.slice(0, 2) : '', found: Object.keys(sec).length || (d.b2b || d.b2cs ? 1 : 0) };
+  const fpv = String(d.fp || d.ret_period || ''); return { sec, invoices: inv, gstin: d.gstin || '', period: /^\d{6}$/.test(fpv) ? fpv.slice(2) + '-' + fpv.slice(0, 2) : '', r1Detail: BNXAnnualFix.detailR1(d), found: Object.keys(sec).length || (d.b2b || d.b2cs || d.b2ba || d.b2cla || d.b2csa || d.expa || d.cdnra || d.cdnura ? 1 : 0) };
 }
 /* GSTR-1 as per books (same rules as the JSON export) */
 function r1Books(p) {
@@ -3349,11 +3597,11 @@ function r1Books(p) {
 }
 const taxOf = o => o ? r2(o.iamt + o.camt + o.samt + o.csamt) : 0;
 function r1Liab(sec) {   /* tax payable as reported in GSTR-1 (reverse-charge supplies are paid by the buyer) */
-  const t = zero(); if (!sec) return t; ['b2b', 'b2cl', 'exp', 'sez', 'b2cs', 'at'].forEach(k => sec[k] && addT(t, sec[k])); ['cdnr', 'cdnur', 'atadj'].forEach(k => sec[k] && addT(t, sec[k], -1)); return t;
+  const t = zero(); if (!sec) return t; ['b2b', 'b2cl', 'exp', 'sez', 'b2cs', 'at'].forEach(k => sec[k] && addT(t, sec[k])); ['cdnr', 'cdnur', 'atadj'].forEach(k => sec[k] && addT(t, sec[k], -1)); const m=Object.keys(GST.filed1||{}).find(k=>GST.filed1[k]?.sec===sec);if(m){const revision=BNXAnnualFix.resolveR1(GST.filed1,fyOf(m));if(revision.byMonth[m])addT(t,revision.byMonth[m]);else for(const a of GST.filed1[m].r1SummaryAmend||[])if(!a.unresolved&&a.cl!=='NONTAX')addT(t,a.t);}return t;
 }
 const s3BLiab = f => { const t = zero(); if (f && f.o) { f.o.a && addT(t, f.o.a); f.o.b && addT(t, f.o.b); } return t; };
 G4.edit1 = function (p, k, c, v) { const f = GST.filed1[p] || (GST.filed1[p] = { sec: {}, source: 'manual' }); f.sec[k] = f.sec[k] || zero(); f.sec[k][c] = r2(String(v).replace(/,/g, '')); };
-function kindOfJson(d) { const x = d.data || d; if (x.sup_details || x.itc_elg) return '3B'; if (x.docdata) return '2B'; if (x.b2b || x.b2cs || x.b2cl || x.cdnr || x.cdnur || x.exp || x.nil || x.hsn || x.fp) return 'R1'; return ''; }
+function kindOfJson(d) { const x = d.data || d; if (x.sup_details || x.itc_elg) return '3B'; if (x.docdata) return '2B'; if (x.b2b || x.b2cs || x.b2cl || x.b2ba || x.b2cla || x.b2csa || x.cdnr || x.cdnur || x.cdnra || x.cdnura || x.exp || x.expa || x.nil || x.hsn || x.fp) return 'R1'; return ''; }
 function kindOfPdf(S) { if (/\(a\)\s*Outward taxable supplies/i.test(S) || /GSTR-?3B/i.test(S)) return '3B'; if (/4A\s*[-–]?\s*Taxable outward supplies/i.test(S) || /GSTR-?1\b/i.test(S)) return 'R1'; return ''; }
 G4.uploadReturns = function () {
   try { requireClient(); } catch (e) { alert(e.message); return; }
@@ -3381,7 +3629,7 @@ function storeReturn(kind, f, name, forcePeriod) {
   if (!forcePeriod && !f.period) { const fm = String(name).match(/(?:^|\D)(0[1-9]|1[0-2])(20\d{2})(?!\d)/); if (fm) f.period = fm[2] + '-' + fm[1]; else if (/\.(pdf|json|xlsx?)$/i.test(name)) throw Error('month not found, nothing saved. Add MMYYYY to the file name, e.g. GSTR1_062025.pdf'); }
   if (/\.pdf$/i.test(name) && window.bnxQ) f.quarterly = true;
   const p = forcePeriod || f.period || GST.period; f.source = name; f.importedAt = new Date().toISOString();
-  if (kind === '3B') GST.filed3b[p] = f; else { const old = GST.filed1[p]; if (!f.invoices && old && old.invoices) f.invoices = old.invoices; GST.filed1[p] = f; }
+  if (kind === '3B') GST.filed3b[p] = f; else { const old = GST.filed1[p]; if (!f.invoices && old && old.invoices) f.invoices = old.invoices; if(!f.r1Detail&&old?.r1Detail){f.r1Detail=old.r1Detail;f.r1DetailSource=old.r1DetailSource||old.source;} else if(f.r1Detail)f.r1DetailSource=name; GST.filed1[p] = f; }
   return '✓ ' + name + ' → ' + (kind === '3B' ? 'GSTR-3B ' : 'GSTR-1 ') + p + ' (' + f.found + ' tables read)' + (f.period || forcePeriod ? '' : ' — month not found in the text, used ' + p);
 }
 /* copy → paste: select all in the GSTR-3B / GSTR-1 PDF (or the portal page), copy, paste here */
@@ -3411,7 +3659,9 @@ G4.pasteRead = function () {
 function r1Invoices(p) {
   const f = GST.filed1[p], key = (g, n) => String(g || '').toUpperCase() + '|' + String(n || '').trim().toUpperCase(), out = [];
   if (!f || !f.invoices) return null;
-  const fm = new Map(f.invoices.map(x => [key(x.ctin, x.inum), x]));
+  const revisions=BNXAnnualFix.resolveR1(GST.filed1,fyOf(p)).latest.filter(r=>r.period===p&&r.first.sec==='b2b');
+  const effective=revisions.length?revisions.map(r=>({ctin:r.last.party,inum:r.last.no,date:r.last.date,t:r.last.t,originalNo:r.first.no})):f.invoices;
+  const fm = new Map(effective.map(x => [key(x.ctin, x.inum), x]));
   GST.sales.filter(r => inMonth(r, p) && r.gstin).forEach(r => { const k = key(r.gstin, r.invoiceNo), x = fm.get(k), t = totals([r]), bt = r2(t.cgst + t.sgst + t.igst + t.cess);
     if (!x) { out.push({ gstin: r.gstin, inv: r.invoiceNo, date: r.date, books: t.taxable, btax: bt, filed: null, ftax: null, status: 'Not in GSTR-1' }); return; }
     fm.delete(k); const ft = taxOf(x.t); out.push({ gstin: r.gstin, inv: r.invoiceNo, date: r.date, books: t.taxable, btax: bt, filed: x.t.txval, ftax: ft, status: Math.abs(t.taxable - x.t.txval) > 1 || Math.abs(bt - ft) > 1 ? 'Amount mismatch' : x.date && x.date !== r.date ? 'Date differs' : 'Matched' }); });
@@ -3627,18 +3877,22 @@ function annualText(S) {
     n4: num(g(new RegExp('\\(H \\+ M\\)\\s*above\\s*' + N))), n5: num(g(new RegExp('4N \\+ 5M[^)]*?above\\s*\\)?\\s*' + N))) };
 }
 async function annualPdf(file) {
-  const lib = await loadPdfJs(), pdf = await lib.getDocument({ data: await file.arrayBuffer() }).promise; let S = '';
-  for (let n = 1; n <= pdf.numPages; n++) S += (await (await pdf.getPage(n)).getTextContent()).items.map(i => i.str).join(' ') + ' ';
+  const lib = await loadPdfJs(), pdf = await lib.getDocument({ data: await file.arrayBuffer() }).promise; let S = '';const pages=[];
+  for (let n = 1; n <= pdf.numPages; n++) {const items=(await (await pdf.getPage(n)).getTextContent()).items;pages.push(items); S+=items.map(i=>i.str).join(' ')+' ';}
   const f = annualText(S.replace(/\s+/g, ' ').trim()); if (!f) return null;
   if (f.gstin !== GST.client.gstin) throw Error('GSTIN ' + f.gstin + ' is not the active client (' + GST.client.gstin + ')');
   if (!f.fy) throw Error('Financial year not found in this PDF');
-  const rec = GST.annual[f.fy] || (GST.annual[f.fy] = {}); rec['filed' + f.form] = { arn: f.arn, date: f.date, file: file.name };
-  let out = 'GSTR-' + f.form.toUpperCase() + ' FY ' + f.fy + '-' + String(f.fy + 1).slice(-2) + ' marked filed (ARN ' + (f.arn || 'not found') + ')';
+  const rec = GST.annual[f.fy] || (GST.annual[f.fy] = {});
+  const draft=/System Drafted|For Reference only|DRAFT|PREVIEW/i.test(S),filed=!!(f.arn&&!draft);
+  if(filed)rec['filed'+f.form]={arn:f.arn,date:f.date,file:file.name};else rec['reference'+f.form]={file:file.name,importedAt:new Date().toISOString(),status:'REFERENCE_ONLY'};
+  if(f.form==='9'){const rows=BNXAnnualFix.annualRefFromPages(pages);if(rows['4A']&&rows['4B']&&rows['4G']){rec.portal4Reference={file:file.name,rows,importedAt:new Date().toISOString(),filed};rec.usePortal4=false;}}
+  let out = 'GSTR-' + f.form.toUpperCase() + ' FY ' + f.fy + '-' + String(f.fy + 1).slice(-2) + (filed?' filed evidence captured (ARN '+f.arn+')':' reference imported — NOT marked filed');if(rec.portal4Reference&&f.form==='9')out+=' · Table 4 reference captured; compare or select portal baseline on Table 4.';
   if (f.form === '9') { const A = annual((f.fy + 1) + '-03');
     [['4N', f.n4, A.t4n.txval], ['5N total turnover', f.n5, A.turnover]].forEach(([l, pdfV, mine]) => { out += '\n   ' + l + ': ' + (pdfV == null ? 'not read from PDF' : 'PDF ₹' + pdfV.toLocaleString('en-IN') + ' | page ₹' + mine.toLocaleString('en-IN') + (Math.abs(pdfV - mine) <= 1 ? ' ✔ match' : ' ✖ differs by ₹' + r2(mine - pdfV).toLocaleString('en-IN'))); }); }
   return out;
 }
 async function importOne(file) {
+  const annual8=await BNXAnnualFix.import8A(file);if(annual8)return annual8;
   if (/\.pdf$/i.test(file.name)) { const an = await annualPdf(file); if (an) return an; }
   const name = file.name, low = name.toLowerCase();
   const fg = (name.toUpperCase().match(/\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]/) || [''])[0];
@@ -3758,7 +4012,7 @@ const retried = new Set();
 function needsRead(x, manual) {
   const old = GST.importedFiles[x.fp]; if (!old) return true;
   /* "Scan now" / choosing the folder reads every portal file again; a month is replaced, never doubled */
-  if (manual && /gstr|2b|3b|ledger|\.zip$/i.test(x.file.name)) return true;
+  if (manual && /gstr|2b|3b|ledger|r9[_ -]?8a|table[_ -]?8a|\.zip$/i.test(x.file.name)) return true;
   if (/^GSTR[-_ ]?1\b|^GSTR1_/i.test(x.file.name) && /\.pdf$/i.test(x.file.name) && !old.skip) {
     const m=x.file.name.match(/(?:^|\D)(0[1-9]|1[0-2])(20\d{2})(?!\d)/);
     const f=m&&GST.filed1[m[2]+'-'+m[1]];
@@ -4239,8 +4493,22 @@ window.importR1Excel = async function (file) {
     v.itms.push({ itm_det: det(o) }); });
   d.b2b = Object.values(byCtin);
   table('b2cl').forEach(o => { const inum = String(pick(o, 'invoicenumber')).trim(); if (inum) d.b2cl.push({ inv: [{ inum, itms: [{ itm_det: det(o) }] }] }); });
-  table('b2cs').forEach(o => { if (num(pick(o, 'taxablevalue')) || num(pick(o, 'integratedtax')) || num(pick(o, 'centraltax'))) d.b2cs.push(det(o)); });
+  table('b2cs').forEach(o => { if (num(pick(o, 'taxablevalue')) || num(pick(o, 'integratedtax')) || num(pick(o, 'centraltax'))) d.b2cs.push({...det(o),pos:String(pick(o,'placeofsupply','pos')).slice(0,2),rt:num(pick(o,'rate')),typ:String(pick(o,'type')||'OE'),etin:String(pick(o,'ecommercegstin','etin')||'')}); });
   table('exp').forEach(o => { const inum = String(pick(o, 'invoicenumber')).trim(); if (inum) d.exp.push({ inv: [{ inum, itms: [{ itm_det: det(o) }] }] }); });
+  // Read full revised invoices with their original identifiers. Missing identities are flagged rather than treated as new sales.
+  for(const sec of ['b2ba','b2cla','expa','cdnra','cdnura','cdnr','cdnur']){
+    const grouped={};for(const o of table(sec)){
+      const note=/^cdn/.test(sec),no=String(pick(o,note?'revisednotenumber':'revisedinvoicenumber',note?'notenumber':'invoicenumber',note?'creditdebitnotenumber':'invoiceno')).trim();
+      if(!no)continue;const party=String(pick(o,'gstinuinofrecipient','recipientgstin','gstin','placeofsupply')).trim().toUpperCase();
+      const oldNo=String(pick(o,note?'originalnotenumber':'originalinvoicenumber',note?'originalcreditdebitnotenumber':'originalinvoiceno')).trim();
+      const date=iso(pick(o,note?'revisednotedate':'revisedinvoicedate',note?'notedate':'invoicedate'));
+      const oldDate=iso(pick(o,note?'originalnotedate':'originalinvoicedate'));
+      const k=party+'|'+no+'|'+date+'|'+oldNo;
+      const v=grouped[k]||(grouped[k]={party,inum:no,idt:date,oinum:oldNo,oidt:oldDate,nt_num:no,nt_dt:date,ont_num:oldNo,ont_dt:oldDate,ntty:String(pick(o,'notetype','creditdebitnotetype')).slice(0,1).toUpperCase(),typ:String(pick(o,'unregisteredtype','type')),rchrg:/^Y/i.test(pick(o,'reversecharge'))?'Y':'N',itms:[]});
+      v.itms.push({itm_det:det(o)});
+    } d[sec]=Object.values(grouped).map(v=>({ctin:v.party,pos:v.party,[/^cdn/.test(sec)?'nt':'inv']:[v]}));
+  }
+  d.b2csa=table('b2csa').map(o=>({...det(o),omon:String(pick(o,'originalmonth','month')),opos:String(pick(o,'originalplaceofsupply','originalpos')).slice(0,2),pos:String(pick(o,'revisedplaceofsupply','placeofsupply','pos')).slice(0,2),rt:num(pick(o,'rate')),typ:String(pick(o,'type')||'OE'),etin:String(pick(o,'ecommercegstin','etin')||'')}));
   /* month: file name MMYYYY, then the majority invoice month */
   const fn = file.name, gstin = (fn.toUpperCase().match(/\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]/) || [''])[0];
   const fm = fn.match(/(?:^|[^0-9])(0[1-9]|1[0-2])(20\d{2})(?:[^0-9]|$)/); let period = fm ? fm[2] + '-' + fm[1] : '';
@@ -4252,6 +4520,7 @@ window.importR1Excel = async function (file) {
 };
 
   window.import2BExcel = async function (file) {
+    const annual8=await BNXAnnualFix.import8A(file);if(annual8)return annual8;
     const X = await loadXlsx(), wb = X.read(await file.arrayBuffer(), { type: 'array' });
     const names = wb.SheetNames.map(n => n.trim().toUpperCase());
     if (!names.includes('B2B') || !names.some(n => /READ ?ME|ITC AVAILABLE/.test(n))) {
@@ -6732,7 +7001,7 @@ function json9(){
   var sub=add(add(A.t4a,A.t4b),A.t4g);
   var j={gstin:GST.client.gstin,fp:'03'+(y+1),
    _note:'DRAFT from books by Balaji NextGen GST. Import in GST Offline Tool for GSTR-9, let it validate, review each table, then upload on gst.gov.in.',
-   table4:{b2c:head5(A.t4a),b2b:head5(A.t4b),exp:{txval:0,iamt:0,csamt:0},sez:{txval:0,iamt:0,csamt:0},deemed:{txval:0,iamt:0,csamt:0},at:head5(),rchrg:head5(A.t4g),sub_totalAG:head5(sub),cr_nt:head5(A.t4i),dr_nt:head5(),amd_pos:head5(A.t4k),amd_neg:head5(A.t4l),sub_totalHKL:head5(A.t4i),sup_adv:head5(),sup_advTotal:head5(A.t4n)},
+   table4:{b2c:head5(A.t4a),b2b:head5(A.t4b),exp:{txval:0,iamt:0,csamt:0},sez:{txval:0,iamt:0,csamt:0},deemed:{txval:0,iamt:0,csamt:0},at:head5(),rchrg:head5(A.t4g),sub_totalAG:head5(sub),cr_nt:head5(A.t4i),dr_nt:head5(A.t4j),amd_pos:head5(A.t4k),amd_neg:head5(A.t4l),sub_totalHKL:head5(A.t4m),sup_adv:head5(),sup_advTotal:head5(A.t4n)},
    table5:{zero:{txval:0},nil:{txval:r2(A.t5.txval)},exmt:{txval:0},nongst:{txval:r2(A.t5ng.txval)}},
    table6:{itc_3b:tax4(A.t6a),supp_non_rchrg:tax4(A.t6a),supp_rchrg:tax4(),itc_isd:tax4(),itc_clmd:tax4(A.t6a1)},
    table7:{itc_rev:tax4(A.t7),itc_tot_rev:tax4(A.t7),itc_net:tax4(A.t7j)},
