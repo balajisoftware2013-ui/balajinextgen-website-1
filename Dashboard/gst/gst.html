@@ -2676,7 +2676,13 @@ function parseVouchers(doc, kind, parties, period, lenient) {
     const item = { taxable: t.taxable, cgst: t.cgst, sgst: t.sgst, igst: t.igst, cess: t.cess, rate: null, lines: items, ledgers: baseLed, parts: Object.keys(P).map(l => ({ l, a: r2(P[l]) })).filter(x => x.a) };
     if (rcmFlag) { item.rcm = rcm; base.rcm = true; if (!Object.keys(rcm).length) issues.push({ invoice: base.invoiceNo, error: 'Reverse charge voucher but no RCM tax ledger found — RCM tax not counted (enter it on the GSTR-3B page)' }); }
     item.rate = rateOf(Object.assign({}, item, { taxable: split3(item).tx || item.taxable })); if (item.rate == null) item.mixed = true;
-    if (kind === 'CN' || kind === 'DN') { out.push(Object.assign(base, { kind, side: kind === 'CN' ? 'sales' : 'purchase', total, roundOff, items: [item] })); return; }
+    if (kind === 'CN' || kind === 'DN') {
+      /* 2026-12-26: the ledger decides sales or purchase side, not only the voucher type (a Credit Note on a purchase ledger must not reduce sales) */
+      const onSales = baseLed.some(l => G4.salesSet && G4.salesSet.has(l)), onPur = baseLed.some(l => G4.purSet && G4.purSet.has(l)) || !!(G4.creditorSet && G4.creditorSet.has(pe.name));
+      let side = kind === 'CN' ? 'sales' : 'purchase', noteKind = kind;
+      if ((side === 'sales' && !onSales && onPur) || (side === 'purchase' && onSales && !onPur)) { side = side === 'sales' ? 'purchase' : 'sales'; noteKind = pe.a < 0 ? 'DN' : 'CN';
+        issues.push({ invoice: base.invoiceNo, error: (kind === 'CN' ? 'Credit Note' : 'Debit Note') + ' voucher is posted to a ' + side + ' ledger — counted in ' + side + ', not in ' + (side === 'sales' ? 'purchase' : 'sales'), warn: true }); }
+      out.push(Object.assign(base, { kind: noteKind, tallyKind: kind, side, total, roundOff, items: [item] })); return; }
     try { out.push(invoice(Object.assign(base, { total, roundOff, items: [item] }))); } catch (e) { issues.push({ invoice: base.invoiceNo, error: e.message }); }
   });
   return { rows: out, issues };
@@ -2764,7 +2770,7 @@ G4.capture = async function (months, kinds) {
     try { parties = await tallyParties(GST.client.tallyCompany); say(Object.keys(parties).length + ' ledgers read'); } catch (e) { say('Ledger list not read (' + e.message + ') — GSTIN taken from vouchers only'); }
     guard();
     G4.salesSet = new Set(); G4.purSet = new Set(); G4.creditorSet = new Set();
-    if(kinds.includes('SALES') || kinds.includes('PURCHASE')) { const groups = await tallyGroups(company); Object.keys(parties).forEach(l=>{if(underGroup(groups,parties[l].parent,'Sales Accounts')) G4.salesSet.add(l); if(underGroup(groups,parties[l].parent,'Purchase Accounts')) G4.purSet.add(l); if(underGroup(groups,parties[l].parent,'Sundry Creditors')) G4.creditorSet.add(l);}); if(kinds.includes('SALES')&&!G4.salesSet.size) throw Error('Sales Accounts ledger master unavailable'); say('Sales ledgers: '+Array.from(G4.salesSet).join(', ')); }
+    if(kinds.length) { const groups = await tallyGroups(company); Object.keys(parties).forEach(l=>{if(underGroup(groups,parties[l].parent,'Sales Accounts')) G4.salesSet.add(l); if(underGroup(groups,parties[l].parent,'Purchase Accounts')) G4.purSet.add(l); if(underGroup(groups,parties[l].parent,'Sundry Creditors')) G4.creditorSet.add(l);}); if(kinds.includes('SALES')&&!G4.salesSet.size) throw Error('Sales Accounts ledger master unavailable'); say('Sales ledgers: '+Array.from(G4.salesSet).join(', ')); }
     for (const p of months) {
       const [y, m] = p.split('-').map(Number), from = p + '-01', to = p + '-' + String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0');
       for (const k of kinds) {
@@ -2795,7 +2801,7 @@ G4.capture = async function (months, kinds) {
           if(other.length){G4.issues.push({period:p,kind:k,error:'Other-source records exist; review source transition before replacing this register'});BNXCoverage.record(p,key,'source_conflict',keep.length);say(p+' · '+k+': source conflict; register retained');continue;}
           GST[key] = GST[key].filter(r => !(inMonth(r,p) && r.source === 'TALLY')).concat(keep);BNXCoverage.record(p,key,'complete',keep.length);
         } else {
-          GST.notes = GST.notes.filter(n => !(n.kind === k && nP(n) === p)).concat(res.rows);
+          GST.notes = GST.notes.filter(n => !((n.tallyKind || n.kind) === k && nP(n) === p)).concat(res.rows);
         }
         say(p + ' · ' + k + ': ' + res.rows.length + ' read' + (res.issues.filter(x => !x.warn).length ? ', ' + res.issues.filter(x => !x.warn).length + ' need review' : '') + (res.issues.filter(x => x.warn).length ? ', ' + res.issues.filter(x => x.warn).length + ' set-up notes' : ''));
       }
@@ -3459,6 +3465,29 @@ G4.togglePortal5=function(){const a=GST.annual[fyOf(GST.period)];if(a?.portal5Re
 G4.toggleReviewedCN=function(on){const a=GST.annual[fyOf(GST.period)]||(GST.annual[fyOf(GST.period)]={});if(on&&!a.reviewedCN)a.reviewedCN={...BNXAnnualBooks.captured(GST.period).cn};a.useReviewedCN=!!on;drawGST();};
 G4.setReviewedCN=function(k,v){if(!['taxable','exempt','nonGST','igst','cgst','sgst','cess'].includes(k)||!Number.isFinite(Number(v))||Number(v)<0)return;const a=GST.annual[fyOf(GST.period)]||(GST.annual[fyOf(GST.period)]={});(a.reviewedCN||(a.reviewedCN={}))[k]=r2(v);drawGST();};
 
+/* 2026-12-26: a negative 3.1(c) / 3.1(e) in a filed GSTR-3B is a credit note: GSTR-9 5D / 5F = positive months, 5H = negative months.
+   Applied only when every filed month has 3.1(c) and 3.1(e) and they agree with GSTR-1 Table 8; otherwise nothing is guessed and a warning is shown. */
+function bnxNotes5(A, months) {
+  if (A.t5h.txval) return;   /* 5H already filled from books or the portal file */
+  let ex = 0, ng = 0, neg = 0, nil = 0, complete = true; const seen = [];
+  months.forEach(m => {
+    const f1 = GST.filed1[m], f = GST.filed3b[m];
+    if (f1 && f1.sec && f1.sec.nil) nil = r2(nil + (Number(f1.sec.nil.txval) || 0));
+    if (!f) { if (f1 && !bnxCovered(GST.filed3b, m)) complete = false; return; }
+    const o = f.o || {};
+    ['c', 'e'].forEach(k => { if (!o[k] || o[k].txval == null) { complete = false; return; } const v = Number(o[k].txval) || 0;
+      if (v < 0) { neg = r2(neg - v); if (seen.indexOf(m) < 0) seen.push(m); } else if (k === 'c') ex = r2(ex + v); else ng = r2(ng + v); });
+  });
+  if (!neg) return;
+  A.t5NoteMonths = seen;
+  if (!complete || Math.abs(ex + ng - neg - nil) > 1 || Math.abs(A.t5.txval + A.t5ng.txval - nil) > 1) {
+    A.t5NoteWarning = 'Credit note of ' + neg.toFixed(2) + ' in GSTR-3B (' + seen.join(', ') + ') is not split into 5H: load GSTR-1 and GSTR-3B with 3.1(c) and 3.1(e) for every month, and check that they agree.';
+    return;
+  }
+  A.t5.txval = ex; A.t5ng.txval = ng; A.t5h.txval = neg;
+  A.t5g = r2(['t5a', 't5b', 't5rc', 't5eco', 't5', 't5ng'].reduce((n, k) => n + A[k].txval, 0));
+  A.t5l = r2(-A.t5h.txval + A.t5i.txval + A.t5j.txval - A.t5k.txval);
+}
 function annual(p) {
   const months = fyMonths(p), A = { t4a: zero(), t4b: zero(), t4g: zero(), t4g1:zero(), t4e:zero(), t4f:zero(), t4i: zero(), t4j:zero(), t5: zero(), t5ng: zero(), t5h:zero(),t5i:zero(),t5j:zero(),t5k:zero(),t4c: zero(), t4d: zero(), t5a: zero(), t5b: zero(), t5rc: zero(), t5eco: zero(), t6a: zero(), t7: zero(), t8a: zero(), t6oth: zero(), pay: { i: 0, c: 0, s: 0, x: 0 }, paidCash: { i: 0, c: 0, s: 0, x: 0 }, src: { filed: 0, books: 0 }, months: [] };
   months.forEach(m => {
@@ -3487,7 +3516,7 @@ function annual(p) {
     A.t7j = addT(addT(zero(), A.t6a), A.t7, -1);
   A.split = itcSplit(p); A.t6a1 = A.split.prevYear; A.t6a2 = addT(addT(zero(), A.t6a), A.t6a1, -1); A.t7j = addT(addT(zero(), A.t6a2), A.t7, -1);
   A.t8b = A.t6oth; A.t8cAuto = !ann.t8c; A.t8c = Object.assign(zero(), ann.t8c || A.split.nextYear);
-  BNXAnnualFix.applyAnnual(A,p,ann);BNXAnnualBooks.apply5(A,p,ann);
+  BNXAnnualFix.applyAnnual(A,p,ann);BNXAnnualBooks.apply5(A,p,ann);bnxNotes5(A,months);
   A.taxableTurn = r2(A.t4n.txval - A.t4g.txval - A.t4g1.txval); A.noTax = r2(A.t5g+A.t5l); A.turnover = r2(A.taxableTurn + A.noTax);   /* RCM inward (4G) is not your turnover */ A.ann = ann; return A;
 }
 G4.setAnn = function (p, k, v) { const fy = fyOf(p); const a = GST.annual[fy] || (GST.annual[fy] = {}); if (k.indexOf('.') > 0) { const [r, c] = k.split('.'); if (r==='adj_4k'||r==='adj_4l'){a[r]=a[r]||{};if(String(v).trim()==='')delete a[r][c];else if(Number.isFinite(Number(v))&&Number(v)>=0)a[r][c]=r2(v);}else{a[r]=a[r]||zero();a[r][c]=r2(v);} } else a[k] = r2(v); drawGST(); };
@@ -5718,7 +5747,7 @@ window.importR1Excel = async function (file) {
  G4.reportsEmbed = function () {   /* same summary as Reports & CA pack, shown on the Dashboard */
     try { const R = rpMonths(), S = RFN.sum(R.list,true);
       const opt = sel => R.all.map(m => '<option value="'+m+'"'+(m===sel?' selected':'')+'>'+ml(m)+'</option>').join('');
-      return `<div id="rpEmbed" class="card" style="margin:8px 0"><div class="card-header bnx-rangebar"><span class="card-title">Reports summary · ${fyLbl()}</span><label>From <select aria-label="From month" onchange="G4.rpFrom=this.value;drawGST()">${opt(R.f)}</select></label><label>To <select aria-label="To month" onchange="G4.rpTo=this.value;if(G4.rpFrom>this.value)G4.rpFrom=this.value;drawGST()">${opt(R.t)}</select></label><button class="btn btn-sm" onclick="G4.rpFrom=G4.rpTo=null;drawGST()">Full FY</button><button class="btn btn-sm" onclick="G4.captureMissingReport()">Capture missing Tally months</button><button class="btn btn-sm" onclick="G4.rptExport('xlsx','sum')">Excel</button><button class="btn btn-sm" onclick="G4.rptExport('pdf','sum')">PDF</button><span class="card-act" onclick="showPage('bnxreports')">All reports &amp; CA pack →</span></div>${S.slice(0,3).map(secH).join('')}</div>`;
+      return `<div id="rpEmbed" class="card" style="margin:8px 0"><div class="card-header bnx-rangebar"><span class="card-title">Reports summary · ${fyLbl()}</span><label>From <select aria-label="From month" onchange="G4.rpFrom=this.value;drawGST()">${opt(R.f)}</select></label><label>To <select aria-label="To month" onchange="G4.rpTo=this.value;if(G4.rpFrom>this.value)G4.rpFrom=this.value;drawGST()">${opt(R.t)}</select></label><button class="btn btn-sm" onclick="G4.rpFrom=G4.rpTo=null;drawGST()">Full FY</button><button class="btn btn-sm" onclick="G4.captureMissingReport()"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:-2px;margin-right:5px"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 20h14"/></svg>Capture missing Tally months</button><button class="btn btn-sm" onclick="G4.rptExport('xlsx','sum')">Excel</button><button class="btn btn-sm" onclick="G4.rptExport('pdf','sum')">PDF</button><span class="card-act" onclick="showPage('bnxreports')">All reports &amp; CA pack →</span></div>${S.slice(0,3).map(secH).join('')}</div>`;
     } catch (e) { return ''; }
   };
   /* ── export: Excel (SheetJS) and PDF (jsPDF + AutoTable; print as fallback) ── */
@@ -13423,7 +13452,7 @@ html body [id^="pg-"] table:not(.bx-sup) tbody tr:hover td{background-color:var(
     D.forEach(function(d){h+='<tr><td data-d="all" data-m="'+d.m+'" title="View details">'+mName(d.m)+(d.qname?' <b>('+d.qname+' filed together)</b>':d.inQ?' (in '+d.inQ+' return)':'')+'</td>';var c=0;
       order.forEach(function(k){G.forEach(function(g){var v=d[g[1]][k];if(v!=null)sum[c]=(sum[c]||0)+v;c++;
         var b=d.inQ?null:d.qb?d.qb[g[1]]:d[g[1]][0],bad=k>0&&v!=null&&b!=null&&Math.abs(v-b)>1;
-        h+='<td class="n '+(bad?'bad':'c'+C[k])+'"'+(v!=null?' data-d="'+src[k]+'" data-category="'+g[1]+'" data-m="'+d.m+'" title="View details"':'')+'>'+f(v)+'</td>';});});var dif=[sub(d.all[2],d.all[0]),sub(d.all[1],d.all[0]),sub(d.all[1],d.all[2])];dif.forEach(function(v,j){if(v!=null)sum[9+j]=(sum[9+j]||0)+v;h+='<td class="n '+(off(v)?'bad':'')+'">'+f(v)+'</td>';});h+='</tr>';});
+        h+='<td class="n '+(bad?'bad':'c'+C[k])+'"'+(v!=null?' data-d="'+src[k]+'" data-category="'+g[1]+'" data-m="'+d.m+'" title="View details"':'')+'>'+f(v)+'</td>';});});var bAll=d.inQ?null:d.qb?d.qb.all:d.all[0],dif=[sub(d.all[2],bAll),sub(d.all[1],bAll),sub(d.all[1],d.all[2])];dif.forEach(function(v,j){if(v!=null)sum[9+j]=(sum[9+j]||0)+v;h+='<td class="n '+(off(v)?'bad':'')+'">'+f(v)+'</td>';});h+='</tr>';});
     h+='<tr class="tot"><td>TOTAL*</td>';for(var c=0;c<12;c++)h+='<td class="n '+(c>=9&&off(sum[c])?'bad':'')+'">'+f(sum[c]==null?null:sum[c])+'</td>';
     return h+'</tr></table>'+classification(D)+'<p style="margin:4px 0">Sales = 3.1(a) + (b) + (c) + (e) for GSTR-3B; RCM inward excluded. Dash = unavailable. Re-import previously captured GSTR-3B PDFs to refresh source values. Red = difference. * Source totals include available months; difference totals include only comparable months.</p>';
   }
@@ -13434,7 +13463,7 @@ html body [id^="pg-"] table:not(.bx-sup) tbody tr:hover td{background-color:var(
     var bk=GST.books.filter(function(r){return inM(r,m);}),p2=GST.portal2b.filter(function(r){return inM(r,m);});
     var bn=(GST.notes||[]).filter(function(n){return n.side==='purchase'&&String(n.sourcePeriod||n.voucherDate||n.date||'').slice(0,7)===m;});
     var cn=(GST.portal2bx||[]).filter(function(x){return x.period===m&&x.section==='CDNR';});
-    var b=bk.length||bn.length?split(bk.map(function(r){return {r:r,s:1};}).concat(bn.map(function(r){return {r:r,s:r.kind==='DN'?1:-1};}))):[null,null];
+    var b=bk.length||bn.length?split(bk.map(function(r){return {r:r,s:1};}).concat(bn.map(function(r){return {r:r,s:r.kind==='DN'?-1:1};}))):[null,null];
     var two=p2.length||cn.length?split(p2.map(function(r){return {r:r,s:1};}).concat(cn.map(function(x){return {r:{items:[x]},s:x.sign<0?-1:1};}))):[null,null];
     var all=function(a){return a[0]==null?null:a[0]+a[1];};
     return {tx:[b[0],two[0]],non:[b[1],two[1]],all:[all(b),all(two)]};
@@ -13457,7 +13486,7 @@ html body [id^="pg-"] table:not(.bx-sup) tbody tr:hover td{background-color:var(
     h+='<tr class="tot"><td>TOTAL</td>'+tot.map(function(x){return '<td class="n">'+(x==='N/A'?x:f(x))+'</td>';}).join('')+'</tr></table><p>GSTR-3B: actual Table 5 non-tax inward supplies and Table 4(A) gross ITC only. Taxable and total purchase turnover are not reported. Dash = unavailable; totals include available months only.</p>';return {html:h,csv:csv};
   }
   function build(months,only){
-    var D=months.map(month),html='',csv=[],issues={};
+    var D=months.map(month),html='',csv=[],issues={};quarters(D);
     if(view==='cmp'){var shown=only?D.filter(function(d){return ['val','non','all','tax'].some(function(k){return sales(d,k).state==='bad';})||itc(d).state==='bad';}):D;var pc=purchase(shown);html+=compare(shown)+pc.html;csv=pc.csv.concat([["GSTR-3B separate outward classification"],["Month","3.1(a)","3.1(b)","3.1(c)","3.1(e)"]],shown.map(function(d){return [d.m].concat(["domestic","zero","exempt","nongst"].map(function(k){return d.breakdown[k][2];}));}));}
     SEC.forEach(function(s,si){
       var head=['Month'].concat(s[1],['Result']),R=D.map(function(d){var r=s[2](d);r.m=d.m;r.inQ=si<4?d.inQ:null;r.qname=si<4?d.qname:null;if(r.state==='wait'&&r.cells.slice(0,3).some(function(v){return v!=null;}))(issues[d.m]=issues[d.m]||[]).push(s[0].split(' (')[0]+': source missing');if(r.why.length)(issues[d.m]=issues[d.m]||[]).push(s[0].split(' (')[0]+': '+r.why.join('; '));return r;});
@@ -14961,6 +14990,159 @@ html body #pg-bnxreports .rp-head{background:var(--bnxt-primary,#3d85c6)!importa
 html body #pg-bnxreports .tbl-wrap{max-height:calc(100vh - 340px);overflow:auto!important}
 html body #pg-bnxreports .rp-tools button,html body #pg-bnxreports .rp-tools button:not(.rp-ca){background:var(--bnxt-primary,#3d85c6)!important;color:#fff!important;border:1px solid var(--bnxt-primary,#3d85c6)!important}
 </style>
+<style id="bnx-g9-drafts">
+#pg-gstr9.g9d-on>:not(#bnxG9D):not(:has(#bnxG9D)){display:none!important}
+/* older repeated copies of the same comparison and view switch */
+#pg-gstr9 #bnxR9Src,#pg-gstr9 #bnxR9Cmp,#pg-gstr9 .r9d,#pg-gstr9 .bnxp-seg{display:none!important}
+#bnxG9D button:disabled{opacity:.4;cursor:default}
+#bnxG9D{margin:0 0 14px;font-size:13px;color:#172b40}
+#bnxG9D .bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0}
+#bnxG9D button{border:1px solid #2f6f9f;background:#fff;color:#205780;border-radius:8px;padding:7px 14px;font-weight:600;cursor:pointer}
+#bnxG9D button.on{background:#2f6f9f;color:#fff}
+#bnxG9D .sp{flex:1}
+#bnxG9D .cov{font-size:12px;margin:4px 0}
+#bnxG9D .warn{background:#fff4dc;border-left:4px solid #e0a020;padding:6px 10px;margin:6px 0}
+#bnxG9D .wrap{overflow:auto}
+#bnxG9D table{width:100%;border-collapse:collapse}
+#bnxG9D th{background:#2f6f9f!important;color:#fff!important;padding:7px 9px;text-align:right;border:1px solid #c5d5e2}
+#bnxG9D td{padding:6px 9px;border:1px solid #c5d5e2;text-align:right;white-space:nowrap;background:#fff;color:#172b40}
+#bnxG9D th.l,#bnxG9D td.l{text-align:left;white-space:normal}
+#bnxG9D tr.grp td{background:#dcefeb!important;font-weight:700;text-align:left}
+#bnxG9D tr.tot td{background:#e0eaf1!important;font-weight:700}
+#bnxG9D td.bad{color:#b02020!important;font-weight:700}
+</style>
+<script id="bnx-g9-drafts-js">/* 2026-12-26 GSTR-9: Draft from Books · Draft from GST returns · Books vs GST */
+(function(){
+  var pg=document.getElementById('pg-gstr9');if(!pg)return;
+  var part='books',style='portal',onlyDiff=false,full=false,sec=0,timer,last='';
+  var SEC=['All tables','4 · Sales','5 · No-tax sales','6–7 · Tax credit','8 · GSTR-2B','9 · Tax payable'];
+  var K=['txval','iamt','camt','samt','csamt'];
+  function z(o){var r={};K.forEach(function(k){r[k]=Math.round((+(o&&o[k])||0)*100)/100;});return r;}
+  function sum(list,signs){var r=z();list.forEach(function(o,i){K.forEach(function(k){r[k]+=(signs?signs[i]:1)*(+(o&&o[k])||0);});});return z(r);}
+  function months(){var p=GST.period,y=+p.slice(0,4)-(+p.slice(5)<4?1:0),m=[];for(var i=0;i<12;i++)m.push((i<9?y:y+1)+'-'+String((i+3)%12+1).padStart(2,'0'));return m;}
+  /* Runs the page's own annual calculation on one source only, then puts every record back. */
+  function draft(src){
+    var keys=['sales','notes','books','filed1','filed3b','portal2b','portal2bx','adj3b','annual'],keep={};
+    keys.forEach(function(k){keep[k]=GST[k];});
+    var ms=months(),fy=+ms[0].slice(0,4),ann=Object.assign({},(keep.annual||{})[fy]||{});
+    try{
+      var a=Object.assign({},keep.annual);a[fy]=ann;GST.annual=a;
+      if(src==='books'){
+        GST.filed1={};GST.filed3b={};GST.portal2b=[];GST.portal2bx=[];
+        var adj={};ms.forEach(function(m){adj[m]=Object.assign({},(keep.adj3b||{})[m],{basis:'books'});});GST.adj3b=adj;
+        ann.usePortal4=ann.usePortal5=false;delete ann.portal4Reference;delete ann.portal5Reference;delete ann.portal8a;
+        delete ann.t8c;delete ann.t8bReviewed;
+      }else{GST.sales=[];GST.notes=[];GST.books=[];GST.adj3b={};ann.useReviewedCN=false;delete ann.tallyAnnualSales;}
+      return G4.annual(GST.period);
+    }finally{keys.forEach(function(k){GST[k]=keep[k];});}
+  }
+  function coverage(){
+    var ms=months(),has=function(map,m){return !!((map||{})[m]||bnxCovered(map,m));};
+    var inM=function(list,m){return (list||[]).some(function(r){return String(r.sourcePeriod||r.date||'').slice(0,7)===m;});};
+    var miss=function(fn){return ms.filter(function(m){return !fn(m);});};
+    return {sales:miss(function(m){return inM(GST.sales,m);}),books:miss(function(m){return inM(GST.books,m);}),
+      r1:miss(function(m){return has(GST.filed1,m);}),r3:miss(function(m){return has(GST.filed3b,m);}),b2:miss(function(m){return inM(GST.portal2b,m);})};
+  }
+  /* one row list, used by all three parts: [table no, particulars, values, kind] ; kind: s=sales, i=ITC, t=total */
+  function rows(A){
+    var R=[],g=function(t){R.push({g:t});},r=function(no,label,v,tot){R.push({no:no,label:label,v:z(v),tot:!!tot});},T=function(n){return {txval:n};};
+    g('Table 4 · Sales on which tax is payable');
+    r('4A','Supplies to unregistered persons (B2C)',A.t4a);r('4B','Supplies to registered persons (B2B)',A.t4b);r('4C','Exports with tax',A.t4c);r('4D','SEZ with tax',A.t4d);
+    r('4E','Deemed exports',A.t4e);r('4F','Advances (tax paid, no invoice)',A.t4f);r('4G','Inward supplies on reverse charge',A.t4g);r('4G1','E-commerce supplies u/s 9(5)',A.t4g1);
+    r('4H','Sub-total (4A to 4G1)',A.t4h,true);r('4I','Less: credit notes',A.t4i);r('4J','Add: debit notes',A.t4j);r('4K','Add: amendments',A.t4k);r('4L','Less: amendments',A.t4l);
+    r('4M','Sub-total of notes and amendments (4I to 4L)',A.t4m,true);r('4N','Total on which tax is payable',A.t4n,true);
+    g('Table 5 · Sales with no tax payable');
+    r('5A','Exports without tax',A.t5a);r('5B','SEZ without tax',A.t5b);r('5C','Reverse charge supplies (buyer pays)',A.t5rc);r('5C1','E-commerce operator pays tax u/s 9(5)',A.t5eco);
+    r('5D/E','Exempted / nil rated',A.t5);r('5F','Non-GST supply',A.t5ng);r('5G','Sub-total (5A to 5F)',T(A.t5g),true);r('5H','Less: credit notes',A.t5h);r('5I','Add: debit notes',A.t5i);r('5J','Add: amendments',A.t5j);r('5K','Less: amendments',A.t5k);
+    r('5L','Net of notes and amendments (5H to 5K)',T(A.t5l),true);r('5M','Total with no tax payable',T(A.noTax),true);
+    var tax=sum([A.t4n,A.t4g],[1,-1]);tax.txval=A.turnover;r('5N','Total turnover (4N + 5M − 4G − 4G1)',tax,true);
+    g('Table 6 & 7 · Input tax credit');
+    var tx0=function(o){return Object.assign(z(o),{txval:0});};
+    r('6A','ITC availed (GSTR-3B 4A / books)',tx0(A.t6a));r('7','ITC reversed / ineligible',tx0(A.t7));r('7J','Net ITC available',tx0(A.t7j),true);
+    g('Table 8 · ITC as per GSTR-2B');
+    r('8A','ITC as per GSTR-2B / 8A',tx0(A.t8a));r('8B','ITC availed',tx0(A.t8b));r('8C','ITC of this year availed next year',tx0(A.t8c));r('8D','Difference (8A − 8B − 8C)',tx0(A.t8d),true);
+    g('Table 9 · Tax payable');
+    r('9','Tax payable',{iamt:A.pay.i,camt:A.pay.c,samt:A.pay.s,csamt:A.pay.x},true);
+    return R;
+  }
+  function fmt(v){return v==null?'—':(Math.abs(v)<0.005?0:v).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});}
+  function esc(s){return String(s).replace(/[&<>]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;'}[c];});}
+  function tax(v){return v.iamt+v.camt+v.samt+v.csamt;}
+  var noValue=function(no){return /^(6|7|8|9)/.test(no);};
+  /* returns {head:[...], rows:[{g}|{cells,tot,bad:[]}]} so screen and CSV always match */
+  function table(){
+    if(part==='cmp'){
+      var B=rows(draft('books')),G=rows(draft('gst')),out=[];
+      B.forEach(function(b,i){
+        if(b.g){out.push(b);return;}
+        var g=G[i],na=noValue(b.no),dv=na?null:b.v.txval-g.v.txval,dt=tax(b.v)-tax(g.v),diff=Math.abs(dv||0)>1||Math.abs(dt)>1;
+        if(onlyDiff&&!diff)return;
+        var n8=/^8[AD]/.test(b.no);
+        out.push({tot:b.tot,cells:[b.no,b.label,na?null:b.v.txval,na?null:g.v.txval,dv,n8?null:tax(b.v),tax(g.v),n8?null:dt],bad:[Math.abs(dv||0)>1?4:-1,!n8&&Math.abs(dt)>1?7:-1]});
+      });
+      return {head:['Table','Particulars','Books value','GST value','Difference','Books tax','GST tax','Tax difference'],rows:out};
+    }
+    var R=rows(draft(part)),tally=style==='tally';
+    return {head:tally?['Table','Particulars','Taxable amount','IGST','CGST','SGST','Cess','Tax amount','Total amount']:['Table','Nature of supplies','Taxable value','Central tax','State / UT tax','Integrated tax','Cess'],
+      rows:R.filter(function(x){return !tally||x.g||x.tot||tax(x.v)||x.v.txval;}).map(function(x){
+        if(x.g)return x;var v=x.v,t=noValue(x.no)?null:v.txval;
+        if(part==='books'&&/^8[AD]/.test(x.no))return {tot:x.tot,bad:[],cells:(tally?[x.no,x.label,null,null,null,null,null,null,null]:[x.no,x.label,null,null,null,null,null])};
+        return {tot:x.tot,bad:[],cells:tally?[x.no,x.label,t,v.iamt,v.camt,v.samt,v.csamt,tax(v),noValue(x.no)?null:v.txval+tax(v)]:[x.no,x.label,t,v.camt,v.samt,v.iamt,v.csamt]};
+      })};
+  }
+  function note(){
+    var c=coverage(),n=function(a){return 12-a.length;},name=function(a){return a.map(function(m){return new Date(m+'-02').toLocaleString('en-IN',{month:'short',year:'2-digit'});}).join(', ');};
+    var list=[];
+    if(part!=='gst'){if(c.sales.length)list.push('No books sales: '+name(c.sales));if(c.books.length)list.push('No books purchases: '+name(c.books));}
+    if(part!=='books'){if(c.r1.length)list.push('GSTR-1 not loaded: '+name(c.r1));if(c.r3.length)list.push('GSTR-3B not loaded: '+name(c.r3));if(c.b2.length)list.push('GSTR-2B not loaded: '+name(c.b2));}
+    var head=[];if(part!=='gst')head.push('Books: sales '+n(c.sales)+'/12, purchases '+n(c.books)+'/12');if(part!=='books')head.push('GSTR-1 '+n(c.r1)+'/12 · GSTR-3B '+n(c.r3)+'/12 · GSTR-2B '+n(c.b2)+'/12');
+    var w5=part==='books'?'':draft('gst').t5NoteWarning;if(w5)list.push(w5);
+    var cap=part==='gst'?'':'<div class="bar">'+btn('a','missing','Capture missing Tally months',false,'csv')+btn('a','fy','Capture whole FY from Tally again',false,'sync')+'</div>';
+    return '<div class="cov">'+head.join(' &nbsp;|&nbsp; ')+'</div>'+cap+(list.length?'<div class="warn">'+list.map(esc).join('<br>')+'</div>':'');
+  }
+  var P={books:'M4 19V5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0 0 4h13',gst:'M14 3H6v18h12V7zM14 3v4h4M9 13h6M9 17h6',cmp:'M4 8h15l-4-4M20 16H5l4 4',work:'M4 7h6l2 2h8v10H4z',
+    portal:'M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18',tally:'M4 4h16v16H4zM4 10h16M10 10v10',csv:'M12 4v11m0 0 4-4m-4 4-4-4M5 20h14',
+    sync:'M20 11a8 8 0 0 0-14-4L4 9m0-5v5h5M4 13a8 8 0 0 0 14 4l2-2m0 5v-5h-5',prev:'M15 5l-7 7 7 7',next:'M9 5l7 7-7 7',diff:'M4 5h16l-6 8v6l-4-2v-4z'};
+  function ic(n){return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px"><path d="'+P[n]+'"/></svg>';}
+  function btn(attr,val,label,on,icon){return '<button type="button" data-'+attr+'="'+val+'"'+(on?' class="on"':'')+'>'+(icon?ic(icon):'')+label+'</button>';}
+  function html(){
+    var y=+months()[0].slice(0,4);
+    var h='<div class="bar">'+btn('p','books','1. Draft from Books',!full&&part==='books','books')+btn('p','gst','2. Draft from GST returns',!full&&part==='gst','gst')+btn('p','cmp','3. Books vs GST',!full&&part==='cmp','cmp')+'<span class="sp"></span>'+btn('a','full',full?'Back to drafts':'Detailed workpaper & uploads',full,full?'prev':'work')+'</div>';
+    if(full)return h;
+    var t=table();
+    h+='<div class="bar"><b>FY '+y+'-'+String(y+1).slice(-2)+'</b><span class="sp"></span>'+
+      (part==='cmp'?btn('a','diff','Only differences',onlyDiff,'diff'):btn('s','portal','GST portal view',style==='portal','portal')+btn('s','tally','Tally view',style==='tally','tally'))+btn('a','csv','CSV',false,'csv')+'</div>'+note();
+    var nav='<div class="bar">'+SEC.map(function(n,i){return btn('t',i,n,sec===i);}).join('')+'<span class="sp"></span><button type="button" data-a="prev"'+(sec<=0?' disabled':'')+'>'+ic('prev')+'Previous</button><button type="button" data-a="next"'+(sec>=SEC.length-1?' disabled':'')+'>Next'+ic('next')+'</button></div>';
+    var group=0,shown=t.rows.filter(function(r){if(r.g)group++;return !sec||group===sec;});
+    h+=nav+'<div class="wrap"><table data-nototal="1"><thead><tr>'+t.head.map(function(x,i){return '<th'+(i<2?' class="l"':'')+'>'+x+'</th>';}).join('')+'</tr></thead><tbody>';
+    shown.forEach(function(r){h+=r.g?'<tr class="grp"><td colspan="'+t.head.length+'">'+esc(r.g)+'</td></tr>':'<tr'+(r.tot?' class="tot"':'')+'>'+r.cells.map(function(v,i){return i<2?'<td class="l">'+esc(v)+'</td>':'<td'+(r.bad.indexOf(i)>=0?' class="bad"':'')+'>'+fmt(v)+'</td>';}).join('')+'</tr>';});
+    return h+'</tbody></table></div>';
+  }
+  function csvFile(){
+    var t=table(),q=function(v){return '"'+String(v==null?'':v).replace(/"/g,'""')+'"';},y=+months()[0].slice(0,4);
+    var lines=[t.head].concat(t.rows.map(function(r){return r.g?[r.g]:r.cells.map(function(v){return typeof v==='number'?Math.round(v*100)/100:v;});}));
+    download('\ufeff'+lines.map(function(l){return l.map(q).join(',');}).join('\r\n'),'GSTR9_'+part+'_'+GST.client.gstin+'_FY'+y+'.csv','text/csv');
+  }
+  function draw(){
+    if(!pg.classList.contains('active')||typeof GST==='undefined'||!GST.client||!window.G4||!G4.annual)return;
+    var d=document.getElementById('bnxG9D');
+    if(!d){d=document.createElement('div');d.id='bnxG9D';last='';
+      d.addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;var x=b.dataset;
+        if(x.p){part=x.p;full=false;}else if(x.s)style=x.s;else if(x.t!=null)sec=+x.t;else if(x.a==='prev')sec=Math.max(0,sec-1);else if(x.a==='next')sec=Math.min(SEC.length-1,sec+1);else if(x.a==='full')full=!full;else if(x.a==='diff')onlyDiff=!onlyDiff;else if(x.a==='csv'){csvFile();return;}
+        else if(x.a==='missing'){G4.captureMissingReport();return;}else if(x.a==='fy'){G4.run('fy');return;}
+        draw();});
+      pg.insertBefore(d,pg.firstChild);}
+    pg.classList.toggle('g9d-on',!full);
+    var h;try{h=html();}catch(err){console.error('GSTR-9 drafts',err);pg.classList.remove('g9d-on');h='<div class="warn">GSTR-9 draft could not be built: '+esc(err.message)+'</div>';}
+    if(h!==last){last=h;d.innerHTML=h;}
+  }
+  new MutationObserver(function(list){
+    if(list.every(function(m){var e=m.target.nodeType===1?m.target:m.target.parentElement;return e&&e.closest('#bnxG9D');}))return;
+    if(!timer)timer=setTimeout(function(){timer=null;draw();},500);
+  }).observe(pg,{childList:true,subtree:true,attributes:true,attributeFilter:['class']});
+  draw();
+})();
+</script>
 </body>
 <script id="bnx-sales-audit-final">(function(){function add(){if(typeof GST==='undefined'||!GST.client)return;var p=document.getElementById('pg-gstr1');if(!p||!p.offsetParent||p.querySelector('#bnxSalesBridge'))return;var rows=GST.sales.filter(r=>inMonth(r,GST.period)),a=totals(rows),notes=GST.notes.filter(n=>n.side==='sales'&&nP(n)===GST.period),b=totals(notes);var d=document.createElement('div');d.id='bnxSalesBridge';d.className='card';d.style.cssText='padding:14px;margin:12px 0';d.innerHTML='<b>Sales register control — '+esc(GST.period)+'</b><p>All captured sales base: '+inr(a.taxable)+' | Sales notes base: '+inr(b.taxable)+' | Captured invoices: '+rows.length+'</p><label>Tally Sales Accounts net amount <input type="number" step="0.01" placeholder="Enter ledger total"></label> <strong></strong><p>Compare with the same company and month. Taxable return totals alone may exclude exempt or non-GST sales. Review capture issues before filing.</p>';var input=d.querySelector('input');input.oninput=function(){d.querySelector('strong').textContent=input.value===''?'':'Difference (Tally less captured net base): '+inr(Number(input.value)-a.taxable+b.taxable)};p.appendChild(d);}setInterval(()=>{if(!document.hidden)add()},2500);})();</script><style id="bnx-clear-view-20261225">
 @media screen {
