@@ -1,0 +1,137 @@
+// Doubts + forms with Drive uploads. Add next to Code.gs.
+// Script properties: ADMIN_PIN (super admin), TEACHER_PIN (teacher). Run setupDesk once.
+const DESK_HEAD = ['id','kind','date','name','phone','text','status','json'];
+const DESK_TYPES = { 'image/jpeg': 1, 'image/png': 1, 'image/webp': 1, 'application/pdf': 1 };
+
+// Drive layout: Balaji Education Hub / Desk sheet + Doubts, Forms, Answers
+function setupDesk() {
+  ['Doubts', 'Forms', 'Answers'].forEach(deskFolder_);
+  Logger.log('Sheet: ' + deskSheet_().getParent().getUrl());
+  Logger.log('Folder: ' + deskRoot_().getUrl());
+}
+// Returns the saved folder or file, creating it only the first time.
+function deskKeep_(prop, get, make) {
+  const p = PropertiesService.getScriptProperties(), id = p.getProperty(prop);
+  if (id) return get(id);
+  const item = make();
+  p.setProperty(prop, item.getId());
+  return item;
+}
+function deskRoot_() {
+  return deskKeep_('DESK_ROOT', function (id) { return DriveApp.getFolderById(id); },
+    function () { return DriveApp.createFolder('Balaji Education Hub'); });
+}
+function deskFolder_(name) {
+  return deskKeep_('DESK_DIR_' + name, function (id) { return DriveApp.getFolderById(id); },
+    function () { return deskRoot_().createFolder(name); });
+}
+// Own spreadsheet, so the script works with or without a bound Sheet.
+function deskSheet_() {
+  const ss = deskKeep_('DESK_SHEET', function (id) { return SpreadsheetApp.openById(id); }, function () {
+    const made = SpreadsheetApp.create('Education Hub Desk');
+    DriveApp.getFileById(made.getId()).moveTo(deskRoot_());
+    return made;
+  });
+  let sh = ss.getSheetByName('desk');
+  if (!sh) { sh = ss.insertSheet('desk'); sh.appendRow(DESK_HEAD); sh.setFrozenRows(1); }
+  return sh;
+}
+function doPost(e) {
+  let out;
+  try {
+    const q = JSON.parse(e.postData.contents);
+    const fn = { submit: deskSubmit_, mine: deskMine_, list: deskList_, answer: deskAnswer_, file: deskFile_ }[q.action];
+    if (!fn) throw new Error('Unknown action');
+    out = { ok: true, data: fn(q) };
+  } catch (err) { out = { ok: false, error: String(err.message || err) }; }
+  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
+}
+function deskRole_(pin) {
+  const cache = CacheService.getScriptCache(), fails = Number(cache.get('pinFails') || 0);
+  if (fails >= 10) throw new Error('Too many wrong PINs. Try after 15 minutes.');
+  const p = PropertiesService.getScriptProperties();
+  if (pin && pin === p.getProperty('ADMIN_PIN')) return 'Super admin';
+  if (pin && pin === p.getProperty('TEACHER_PIN')) return 'Teacher';
+  cache.put('pinFails', String(fails + 1), 900);
+  throw new Error('Wrong PIN');
+}
+function deskRows_() {
+  return deskSheet_().getDataRange().getValues().slice(1).map(function (r, i) {
+    const d = JSON.parse(r[7]); d.row = i + 2; return d;
+  });
+}
+function deskPublic_(d) { const c = Object.assign({}, d); delete c.key; delete c.row; return c; }
+function deskWrite_(d) {
+  const row = d.row; delete d.row;
+  const v = [d.id, d.kind, d.date, "'" + d.name, "'" + d.phone, "'" + d.text, d.status, JSON.stringify(d)];
+  if (row) deskSheet_().getRange(row, 1, 1, v.length).setValues([v]); else deskSheet_().appendRow(v);
+}
+function deskSave_(files, prefix, dir) {
+  files = files || [];
+  if (files.length > 3) throw new Error('Maximum 3 files');
+  const blobs = files.map(function (f) {
+    if (!DESK_TYPES[f.type]) throw new Error('Only photo or PDF allowed');
+    const bytes = Utilities.base64Decode(f.data);
+    if (bytes.length > 4 * 1024 * 1024) throw new Error('Each file must be under 4 MB');
+    return Utilities.newBlob(bytes, f.type, prefix + '_' + String(f.name).slice(-80));
+  });
+  return blobs.map(function (b) {
+    const file = deskFolder_(dir).createFile(b); // stays private in your Drive
+    return { id: file.getId(), name: b.getName(), type: b.getContentType() };
+  });
+}
+function deskTrash_(list) { (list || []).forEach(function (f) { DriveApp.getFileById(f.id).setTrashed(true); }); }
+function deskNow_() { return Utilities.formatDate(new Date(), 'Asia/Kolkata', 'dd-MM-yyyy HH:mm'); }
+function deskText_(v, n) { return String(v || '').trim().slice(0, n); }
+
+// New entry, or the student's own update of it (same id and key).
+function deskSubmit_(q) {
+  if (!/^[\w-]{16,60}$/.test(q.id) || !/^[\w-]{16,60}$/.test(q.key)) throw new Error('Bad request');
+  if (q.kind !== 'doubt' && q.kind !== 'form') throw new Error('Bad request');
+  const name = deskText_(q.name, 80), phone = deskText_(q.phone, 10), text = deskText_(q.text, 2000);
+  if (!name || !/^\d{10}$/.test(phone) || !text) throw new Error('Name, 10-digit mobile and details are required');
+  return locked_(function () {
+    let d = deskRows_().filter(function (r) { return r.id === q.id; })[0];
+    if (d && d.key !== q.key) throw new Error('Not allowed');
+    if (!d) {
+      const cache = CacheService.getScriptCache(), n = Number(cache.get('newCount') || 0);
+      if (n >= 100) throw new Error('Too many submissions now. Try later.');
+      cache.put('newCount', String(n + 1), 21600);
+    }
+    const files = deskSave_(q.files, q.kind + '_' + phone, q.kind === 'form' ? 'Forms' : 'Doubts');
+    if (d) { if (files.length) { deskTrash_(d.files); d.files = files; } d.status = 'Updated'; }
+    else d = { id: q.id, key: q.key, kind: q.kind, date: deskNow_(), files: files, answer: '', answerFiles: [], status: 'Open' };
+    d.name = name; d.phone = phone; d.text = text;
+    deskWrite_(d);
+    return true;
+  });
+}
+function deskMine_(q) {
+  if (!/^[\w-]{16,60}$/.test(q.key)) throw new Error('Bad request');
+  return deskRows_().filter(function (d) { return d.key === q.key; }).reverse().map(deskPublic_);
+}
+function deskList_(q) {
+  const role = deskRole_(q.pin);
+  return { role: role, items: deskRows_().reverse().slice(0, 200).map(deskPublic_) };
+}
+function deskAnswer_(q) {
+  const role = deskRole_(q.pin);
+  return locked_(function () {
+    const d = deskRows_().filter(function (r) { return r.id === q.id; })[0];
+    if (!d) throw new Error('Not found');
+    const files = deskSave_(q.files, 'answer_' + d.phone, 'Answers');
+    if (files.length) { deskTrash_(d.answerFiles); d.answerFiles = files; }
+    d.answer = deskText_(q.answer, 3000);
+    d.by = role; d.answered = deskNow_(); d.status = 'Answered';
+    deskWrite_(d);
+    return true;
+  });
+}
+function deskFile_(q) {
+  const d = deskRows_().filter(function (r) { return r.id === q.id; })[0];
+  if (!d) throw new Error('Not found');
+  if (!(q.key && q.key === d.key)) deskRole_(q.pin);
+  if (!d.files.concat(d.answerFiles).some(function (f) { return f.id === q.fileId; })) throw new Error('Not found');
+  const b = DriveApp.getFileById(q.fileId).getBlob();
+  return { name: b.getName(), type: b.getContentType(), data: Utilities.base64Encode(b.getBytes()) };
+}
