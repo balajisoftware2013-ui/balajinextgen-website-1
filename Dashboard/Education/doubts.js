@@ -155,8 +155,51 @@ views.ranking = () => {
   setTimeout(drawRank);
   return `<h2>🏆 Student ranking</h2><div class="card">${me ? `Joined as <b>${x(me.name)}</b>. Your scores save automatically.` : `<p>Join to save your scores and get a rank. Your first name appears in the list.</p><input id="rName" placeholder="Your name" maxlength="60"><input id="rPhone" placeholder="10-digit mobile" inputmode="numeric" maxlength="10"><button onclick="rankJoin()">Join ranking</button><p id="rMsg" role="status"></p>`}<p class="mut">Points = correct marks from your best attempt in each test. Ties: higher accuracy wins.</p></div><div id="rList">Loading…</div>`;
 };
-const home = views.home;
-views.home = (...a) => `<div class="beh-hub">${[['ranking', '🏆', 'My rank'], ['doubts', '❓', 'Ask a doubt'], ['photoform', '📝', 'Admission'], ['desk', '👨‍🏫', 'Teacher desk']].map(([h, i, l]) => `<a href="#${h}"><span>${i}</span>${l}</a>`).join('')}</div>` + home(...a);
-document.head.insertAdjacentHTML('beforeend', `<style>.card{border-radius:16px;box-shadow:0 4px 14px #13234a14}input,textarea,select{border-radius:10px}input:focus,textarea:focus,select:focus{outline:2px solid #1558c5;outline-offset:1px}.beh-hub{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:0 0 14px}.beh-hub a{background:linear-gradient(135deg,#1558c5,#0d3b8c);color:#fff!important;border-radius:16px;padding:14px;text-align:center;text-decoration:none;font-weight:700}.beh-hub span{display:block;font-size:28px}</style>`);
+// Quick buttons sit above the page, so other home cards cannot push them down.
+const hub = document.createElement('div');
+hub.className = 'beh-hub';
+hub.innerHTML = [['ranking', '🏆', 'My rank'], ['doubts', '❓', 'Ask a doubt'], ['photoform', '📝', 'Admission'], ['desk', '👨‍🏫', 'Teacher desk']].map(([h, i, l]) => `<a href="#${h}"><span>${i}</span>${l}</a>`).join('');
+document.querySelector('header').after(hub);
+const showHub = () => hub.style.display = section() === 'home' ? 'grid' : 'none';
+addEventListener('hashchange', showHub);
+document.head.insertAdjacentHTML('beforeend', `<style>.card{border-radius:16px;box-shadow:0 4px 14px #13234a14}input,textarea,select{border-radius:10px}input:focus,textarea:focus,select:focus{outline:2px solid #1558c5;outline-offset:1px}.beh-hub{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;max-width:1000px;margin:12px auto 0;padding:0 14px}.beh-hub a{background:linear-gradient(135deg,#1558c5,#0d3b8c);color:#fff!important;border-radius:16px;padding:10px 4px;text-align:center;text-decoration:none;font-weight:700;font-size:12px}.beh-hub span{display:block;font-size:24px}html body #app .card>button:not(.sec){background:#1558c5!important;color:#fff!important;width:100%;font-weight:700}</style>`);
+// Study engagement: opens and active time per section or material, for joined students.
+let act = load('beh-act') || {}, lastUse = Date.now(), tracking = false;
+const section = () => (location.hash.slice(1) || 'home').slice(0, 100);
+const hit = (item, opens, secs) => { if (!load('beh-rank-me')) return; const a = act[item] || (act[item] = { opens: 0, secs: 0 }); a.opens += opens; a.secs += secs; keep('beh-act', act); };
+addEventListener('hashchange', () => hit(section(), 1, 0));
+['click', 'keydown', 'scroll', 'touchstart'].forEach(e => addEventListener(e, () => lastUse = Date.now(), { capture: true, passive: true }));
+document.addEventListener('click', e => {
+  const a = e.target.closest('a[href]');
+  if (a && /\.(pdf|xlsx)|youtu/i.test(a.href)) hit(('Material: ' + (a.textContent.trim() || a.href)).slice(0, 100), 1, 0);
+}, true);
+setInterval(() => { if (!document.hidden && Date.now() - lastUse < 180000) hit(section(), 0, 15); }, 15000);
+async function track() {
+  const me = load('beh-rank-me');
+  if (!me || tracking || !DESK_URL) return;
+  const results = (S.results || []).filter(r => !r.logged).slice(0, 100);
+  const activity = Object.entries(act).slice(0, 60).map(([item, a]) => ({ item, ...a }));
+  if (!results.length && !activity.length) return;
+  tracking = true;
+  try {
+    await call('track', { key, ...me, history: results.map(r => ({ test: r.name, score: r.score, max: r.max })), activity });
+    results.forEach(r => r.logged = 1); save();
+    activity.forEach(a => { const c = act[a.item]; c.opens -= a.opens; c.secs -= a.secs; if (c.opens <= 0 && c.secs <= 0) delete act[a.item]; });
+    keep('beh-act', act);
+  } catch (e) { console.warn(e.message); }
+  tracking = false;
+}
+setInterval(track, 60000);
+async function drawReport() {
+  await track();
+  try {
+    const list = await call('report', { key, pin });
+    if (!$('pList')) return;
+    $('pList').innerHTML = list.map(s => `<details class="card"><summary><b>${x(s.name)}</b>${pin ? ' · ' + x(s.phone) : ''}<div class="mut">${s.minutes} min · opened ${s.opens} times · ${s.attempts} attempts · ${s.accuracy}% correct</div></summary>${s.items.map(i => `<div style="display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid #8884"><span>${x(i.item)}</span><b style="white-space:nowrap">${i.opens}× · ${i.minutes} min</b></div>`).join('')}</details>`).join('') || '<p class="mut">No study activity yet.</p>';
+  } catch (e) { if ($('pList')) $('pList').textContent = e.message; }
+}
+const rankView = views.ranking;
+views.ranking = () => { setTimeout(drawReport); return rankView() + '<h2>📊 Study report</h2><p class="mut">After joining, your study time, material opens and test attempts are saved and visible to your teacher.</p><div id="pList">Loading…</div>'; };
 render();
+showHub();
 })();

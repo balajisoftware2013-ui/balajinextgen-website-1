@@ -8,6 +8,8 @@ function setupDesk() {
   ['Doubts', 'Forms', 'Answers'].forEach(deskFolder_);
   deskStyle_();
   scoreSheet_();
+  logSheet_('attempts');
+  logSheet_('activity');
   Logger.log('Sheet: ' + deskSheet_().getParent().getUrl());
   Logger.log('Folder: ' + deskRoot_().getUrl());
 }
@@ -68,7 +70,7 @@ function doPost(e) {
   let out;
   try {
     const q = JSON.parse(e.postData.contents);
-    const fn = { submit: deskSubmit_, mine: deskMine_, list: deskList_, answer: deskAnswer_, file: deskFile_, score: deskScore_, rank: deskRank_ }[q.action];
+    const fn = { submit: deskSubmit_, mine: deskMine_, list: deskList_, answer: deskAnswer_, file: deskFile_, score: deskScore_, rank: deskRank_, track: deskTrack_, report: deskReport_ }[q.action];
     if (!fn) throw new Error('Unknown action');
     out = { ok: true, data: fn(q) };
   } catch (err) { out = { ok: false, error: String(err.message || err) }; }
@@ -213,4 +215,66 @@ function deskRank_(q) {
     return { rank: i + 1, me: s.key === q.key, points: s.points, accuracy: s.accuracy, tests: s.tests,
       name: staff ? s.name : words[0] + (words[1] ? ' ' + words[1].charAt(0) + '.' : ''), phone: staff ? s.phone : '' };
   }).filter(function (s) { return staff || s.rank <= 50 || s.me; });
+}
+
+// Every attempt, and study engagement (opens and time) per student and item.
+const LOG_HEAD = { attempts: ['Key', 'Name', 'Mobile', 'Test', 'Score', 'Max', 'Saved on'], activity: ['Key', 'Name', 'Mobile', 'Section / material', 'Times opened', 'Seconds', 'Last used'] };
+function logSheet_(name) {
+  const ss = deskSheet_().getParent();
+  let sh = ss.getSheetByName(name);
+  if (!sh) {
+    sh = ss.insertSheet(name);
+    sh.appendRow(LOG_HEAD[name]);
+    sh.setFrozenRows(1);
+    sh.getRange(1, 1, 1, 7).setBackground('#1558c5').setFontColor('#ffffff').setFontWeight('bold');
+    sh.setColumnWidth(2, 180).setColumnWidth(4, 320);
+    sh.hideColumns(1);
+  }
+  return sh;
+}
+function logRows_(name) { return logSheet_(name).getDataRange().getValues().slice(1); }
+function logSave_(sh, from, rows) {
+  if (rows.length) sh.getRange(from, 1, rows.length, 7).setValues(rows.map(function (r) {
+    return [r[0], "'" + r[1], "'" + r[2], "'" + r[3], r[4], r[5], "'" + r[6]];
+  }));
+}
+function deskTrack_(q) {
+  if (!/^[\w-]{16,60}$/.test(q.key)) throw new Error('Bad request');
+  const name = deskText_(q.name, 60), phone = deskText_(q.phone, 10);
+  if (!name || !/^\d{10}$/.test(phone)) throw new Error('Name and 10-digit mobile are required');
+  return locked_(function () {
+    const log = logRows_('attempts');
+    const add = (q.history || []).slice(0, 100).map(function (t) {
+      return [q.key, name, phone, deskText_(t.test, 100), Number(t.score) || 0, Number(t.max) || 0, deskNow_()];
+    });
+    if (log.length < 50000) logSave_(logSheet_('attempts'), log.length + 2, add);
+    const rows = logRows_('activity'), at = {};
+    rows.forEach(function (r, i) { if (r[0] === q.key) at[r[3]] = i; });
+    (q.activity || []).slice(0, 60).forEach(function (a) {
+      const item = deskText_(a.item, 100), opens = Math.min(Math.max(0, Number(a.opens) || 0), 500), secs = Math.min(Math.max(0, Number(a.secs) || 0), 36000);
+      if (!item) return;
+      let i = at[item];
+      if (i === undefined) { if (rows.length >= 50000) return; i = at[item] = rows.push([q.key, name, phone, item, 0, 0, '']) - 1; }
+      rows[i] = [q.key, name, phone, item, Number(rows[i][4]) + opens, Number(rows[i][5]) + secs, deskNow_()];
+    });
+    logSave_(logSheet_('activity'), 2, rows);
+    return true;
+  });
+}
+// Staff see every student. A student sees only their own line.
+function deskReport_(q) {
+  const staff = q.pin ? deskRole_(q.pin) : '', map = {};
+  const get = function (r) {
+    return map[r[0]] || (map[r[0]] = { key: r[0], name: String(r[1]), phone: String(r[2]), opens: 0, secs: 0, attempts: 0, got: 0, max: 0, items: [] });
+  };
+  logRows_('activity').forEach(function (r) {
+    const s = get(r); s.opens += Number(r[4]); s.secs += Number(r[5]);
+    s.items.push({ item: String(r[3]), opens: Number(r[4]), minutes: Math.round(r[5] / 60) });
+  });
+  logRows_('attempts').forEach(function (r) { const s = get(r); s.attempts++; s.got += Number(r[4]); s.max += Number(r[5]); });
+  return Object.keys(map).filter(function (k) { return staff || k === q.key; }).map(function (k) {
+    const s = map[k];
+    return { name: s.name, phone: s.phone, opens: s.opens, minutes: Math.round(s.secs / 60), attempts: s.attempts,
+      accuracy: s.max ? Math.round(100 * s.got / s.max) : 0, items: s.items.sort(function (a, b) { return b.opens - a.opens; }).slice(0, 10) };
+  }).sort(function (a, b) { return b.minutes - a.minutes; });
 }
