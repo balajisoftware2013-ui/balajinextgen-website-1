@@ -6,6 +6,7 @@ const DESK_TYPES = { 'image/jpeg': 1, 'image/png': 1, 'image/webp': 1, 'applicat
 // Drive layout: Balaji Education Hub / Desk sheet + Doubts, Forms, Answers
 function setupDesk() {
   ['Doubts', 'Forms', 'Answers'].forEach(deskFolder_);
+  deskStyle_();
   Logger.log('Sheet: ' + deskSheet_().getParent().getUrl());
   Logger.log('Folder: ' + deskRoot_().getUrl());
 }
@@ -35,6 +36,32 @@ function deskSheet_() {
   let sh = ss.getSheetByName('desk');
   if (!sh) { sh = ss.insertSheet('desk'); sh.appendRow(DESK_HEAD); sh.setFrozenRows(1); }
   return sh;
+}
+// Colours, widths and the Dashboard tab. Safe to run again.
+function deskStyle_() {
+  const sh = deskSheet_(), ss = sh.getParent(), rows = sh.getMaxRows();
+  sh.getRange(1, 1, 1, DESK_HEAD.length).setValues([['ID', 'Type', 'Date', 'Name', 'Mobile', 'Details', 'Status', 'Data']]);
+  sh.getBandings().forEach(function (b) { b.remove(); });
+  sh.getRange(1, 1, rows, 7).applyRowBanding(SpreadsheetApp.BandingTheme.LIGHT_GREY, true, false);
+  sh.getRange(1, 1, 1, 7).setBackground('#1558c5').setFontColor('#ffffff').setFontWeight('bold').setHorizontalAlignment('center');
+  sh.getRange(2, 1, rows - 1, 7).setVerticalAlignment('middle').setWrap(true);
+  [90, 80, 130, 170, 110, 360, 100].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
+  sh.setFrozenRows(1);
+  sh.hideColumns(1);
+  sh.hideColumns(8); // holds each student's private key
+  const status = sh.getRange('G2:G');
+  sh.setConditionalFormatRules([['Open', '#fde2e1', '#a11212'], ['Updated', '#fff1cc', '#8a5a00'], ['Answered', '#d9f2e3', '#14663f']].map(function (c) {
+    return SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo(c[0]).setBackground(c[1]).setFontColor(c[2]).setRanges([status]).build();
+  }));
+  const d = ss.getSheetByName('Dashboard') || ss.insertSheet('Dashboard', 0);
+  d.getRange('A1:B1').merge().setValue('Balaji Education Hub: Desk').setBackground('#1558c5').setFontColor('#ffffff').setFontSize(16).setFontWeight('bold').setHorizontalAlignment('center');
+  d.getRange('A2:A6').setValues([['Total entries'], ['Doubts'], ['Admission forms'], ['Pending'], ['Answered']]).setFontWeight('bold');
+  d.getRange('B2:B6').setFormulas([['=COUNTA(desk!A2:A)'], ['=COUNTIF(desk!B2:B,"doubt")'], ['=COUNTIF(desk!B2:B,"form")'], ['=COUNTIF(desk!G2:G,"Open")+COUNTIF(desk!G2:G,"Updated")'], ['=COUNTIF(desk!G2:G,"Answered")']]).setFontSize(14).setHorizontalAlignment('center');
+  ['#e8f0fe', '#e8f0fe', '#e8f0fe', '#fde2e1', '#d9f2e3'].forEach(function (c, i) { d.getRange(i + 2, 1, 1, 2).setBackground(c); });
+  d.getRange('A1:B6').setBorder(true, true, true, true, true, true, '#b7c7e6', SpreadsheetApp.BorderStyle.SOLID);
+  d.setColumnWidth(1, 220).setColumnWidth(2, 140);
+  const blank = ss.getSheetByName('Sheet1');
+  if (blank && blank.getLastRow() === 0) ss.deleteSheet(blank);
 }
 function doPost(e) {
   let out;

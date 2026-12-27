@@ -34,7 +34,9 @@ async function pack(input) {
 }
 const pick = (id, label) => `<label>${label}<input id="${id}" type="file" accept="image/jpeg,image/png,image/webp,application/pdf" multiple></label>`;
 const links = (d, list) => (list || []).map(f => `<button class="sec" onclick="deskOpen(this,'${x(d.id)}','${x(f.id)}')">📎 ${x(f.name)}</button>`).join('');
-const card = (d, extra) => `<div class="card"><b>${x(d.kind === 'form' ? 'Form' : 'Doubt')} · ${x(d.status)}</b><div class="mut">${x(d.name)} · ${x(d.phone)} · ${x(d.date)}</div><p style="white-space:pre-wrap">${x(d.text)}</p>${links(d, d.files)}${d.answer || d.answerFiles.length ? `<p style="white-space:pre-wrap">👨‍🏫 ${x(d.answer)}</p>${links(d, d.answerFiles)}` : ''}${extra}</div>`;
+const TONE = { Open: ['#fde2e1', '#a11212'], Updated: ['#fff1cc', '#8a5a00'], Answered: ['#d9f2e3', '#14663f'] };
+const card = (d, extra) => { const [bg, fg] = TONE[d.status] || TONE.Open; return `<div class="card" style="border-left:6px solid ${fg}"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><b>${d.kind === 'form' ? '📝 Admission form' : '❓ Doubt'}</b><span style="background:${bg};color:${fg};padding:3px 12px;border-radius:99px;font-weight:700">${x(d.status)}</span></div><div class="mut">${x(d.name)} · ${x(d.phone)} · ${x(d.date)}</div><p style="white-space:pre-wrap">${x(d.text)}</p>${links(d, d.files)}${d.answer || d.answerFiles.length ? `<div style="background:#d9f2e3;color:#123b28;border-radius:10px;padding:10px;margin:8px 0"><b>Answer</b><p style="white-space:pre-wrap">👨‍🏫 ${x(d.answer)}</p>${links(d, d.answerFiles)}</div>` : ''}${extra}</div>`; };
+const tiles = () => `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:10px 0">${[['Total', items.length, '#1558c5'], ['Doubts', items.filter(d => d.kind === 'doubt').length, '#6b3fa0'], ['Forms', items.filter(d => d.kind === 'form').length, '#a85b00'], ['Pending', items.filter(d => d.status !== 'Answered').length, '#a11212'], ['Answered', items.filter(d => d.status === 'Answered').length, '#14663f']].map(([l, n, c]) => `<div style="background:${c};color:#fff;border-radius:14px;padding:14px;text-align:center"><b style="font-size:26px;display:block;color:#fff">${n}</b>${l}</div>`).join('')}</div>`;
 
 const entry = (kind, title, hint) => `<h2>${title}</h2><div class="card"><input id="dName" placeholder="Student name" maxlength="80"><input id="dPhone" placeholder="10-digit mobile" inputmode="numeric" maxlength="10"><textarea id="dText" placeholder="${hint}" maxlength="2000" rows="4"></textarea>${pick('dFiles', 'Photo or PDF (up to 3)')}<button id="dSend" onclick="deskSend('${kind}')">Send</button><p id="dMsg" role="status"></p></div>`;
 async function loadMine(kind) {
@@ -82,10 +84,11 @@ window.deskOpen = async (btn, id, fileId) => {
 
 views.desk = () => {
   if (pin) setTimeout(deskLoad);
-  return `<h2>Teacher / admin desk</h2><div class="card"><input id="dPin" type="password" placeholder="Teacher or super admin PIN" autocomplete="off"><button onclick="deskLogin()">Open</button> <button class="sec" onclick="deskOut()">Sign out</button><p id="dMsg" role="status"></p><select id="dShow" onchange="deskDraw()"><option value="">All</option><option value="doubt">Doubts</option><option value="form">Forms</option><option value="pending">Pending only</option></select></div><div id="dList"></div>`;
+  return `<h2>Teacher / admin desk</h2><div class="card"><input id="dPin" type="password" placeholder="Teacher or super admin PIN" autocomplete="off"><button onclick="deskLogin()">Open</button> <button class="sec" onclick="deskOut()">Sign out</button><p id="dMsg" role="status"></p><select id="dShow" onchange="deskDraw()"><option value="">All</option><option value="doubt">Doubts</option><option value="form">Forms</option><option value="pending">Pending only</option></select></div><div id="dTiles"></div><div id="dList"></div>`;
 };
 window.deskDraw = () => {
   const s = $('dShow').value;
+  $('dTiles').innerHTML = items.length ? tiles() : '';
   $('dList').innerHTML = items.filter(d => !s || (s === 'pending' ? d.status !== 'Answered' : d.kind === s)).map(d => card(d, `<textarea id="a_${x(d.id)}" placeholder="Answer" rows="3">${x(d.answer)}</textarea>${pick('f_' + x(d.id), 'Attach answer photo or PDF')}<button onclick="deskReply(this,'${x(d.id)}')">Save answer</button>`)).join('') || '<p class="mut">No entries.</p>';
 };
 async function deskLoad() {
