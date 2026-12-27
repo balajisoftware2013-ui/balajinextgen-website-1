@@ -1,6 +1,6 @@
 // Doubts, admission form with photo, and teacher desk.
 (() => {
-const DESK_URL = ''; // paste your Apps Script Web app URL (ends with /exec)
+const DESK_URL = 'https://script.google.com/macros/s/AKfycbwygfJuhSdEJrn8lr9N1Q6i1f16cvFpw5exSP15njPNu_YZ7Aa_bfJD0_3hAhc5JTel/exec';
 const $ = id => document.getElementById(id);
 const x = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
