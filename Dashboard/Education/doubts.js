@@ -107,5 +107,56 @@ window.deskReply = async (btn, id) => {
     await deskLoad();
   } catch (e) { btn.disabled = false; btn.textContent = 'Save answer'; alert(e.message); }
 };
+// Ranking: scores save automatically once the student has joined.
+const load = k => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } };
+const keep = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+let syncing = false;
+async function sync() {
+  const me = load('beh-rank-me');
+  if (!me || syncing || !DESK_URL) return;
+  const best = {};
+  for (const r of S.results || []) {
+    const test = String(r.name || '').slice(0, 100), old = best[test];
+    if (r.max > 0 && (!old || r.score / r.max > old.score / old.max)) best[test] = { test, score: r.score, max: r.max };
+  }
+  const sent = load('beh-rank-sent') || {};
+  const todo = Object.values(best).filter(t => sent[t.test] !== t.score + '/' + t.max).slice(0, 50);
+  if (!todo.length) return;
+  syncing = true;
+  try {
+    await call('score', { key, ...me, results: todo });
+    todo.forEach(t => sent[t.test] = t.score + '/' + t.max);
+    keep('beh-rank-sent', sent);
+  } catch (e) { console.warn(e.message); }
+  syncing = false;
+}
+setInterval(sync, 15000);
+const mock = window.gpMock;
+if (mock) window.gpMock = () => {
+  mock();
+  const m = ($('gpScore')?.textContent || '').match(/Score (\d+) of (\d+)/);
+  if (m) { S.results.push({ name: 'GST practice mock', score: +m[1], max: +m[2] }); save(); sync(); }
+};
+async function drawRank() {
+  await sync();
+  try {
+    const list = await call('rank', { key, pin });
+    if (!$('rList')) return;
+    $('rList').innerHTML = list.map(s => `<div class="card" style="display:flex;gap:12px;align-items:center${s.me ? ';border:2px solid #1558c5' : ''}"><b style="font-size:22px;min-width:44px">${['🥇', '🥈', '🥉'][s.rank - 1] || s.rank}</b><div style="flex:1"><b>${x(s.name)}${s.me ? ' (You)' : ''}</b><div class="mut">${s.tests} tests · ${s.accuracy}% correct${s.phone ? ' · ' + x(s.phone) : ''}</div></div><b style="font-size:20px">${s.points}</b></div>`).join('') || '<p class="mut">No scores yet. Take a test.</p>';
+  } catch (e) { if ($('rList')) $('rList').textContent = e.message; }
+}
+window.rankJoin = () => {
+  const name = $('rName').value.trim(), phone = $('rPhone').value.trim();
+  if (!name || !/^\d{10}$/.test(phone)) { $('rMsg').textContent = 'Enter your name and 10-digit mobile.'; return; }
+  keep('beh-rank-me', { name, phone }); keep('beh-rank-sent', {}); render();
+};
+views.ranking = () => {
+  const me = load('beh-rank-me');
+  setTimeout(drawRank);
+  return `<h2>🏆 Student ranking</h2><div class="card">${me ? `Joined as <b>${x(me.name)}</b>. Your scores save automatically.` : `<p>Join to save your scores and get a rank. Your first name appears in the list.</p><input id="rName" placeholder="Your name" maxlength="60"><input id="rPhone" placeholder="10-digit mobile" inputmode="numeric" maxlength="10"><button onclick="rankJoin()">Join ranking</button><p id="rMsg" role="status"></p>`}<p class="mut">Points = correct marks from your best attempt in each test. Ties: higher accuracy wins.</p></div><div id="rList">Loading…</div>`;
+};
+const home = views.home;
+views.home = (...a) => `<div class="beh-hub">${[['ranking', '🏆', 'My rank'], ['doubts', '❓', 'Ask a doubt'], ['photoform', '📝', 'Admission'], ['desk', '👨‍🏫', 'Teacher desk']].map(([h, i, l]) => `<a href="#${h}"><span>${i}</span>${l}</a>`).join('')}</div>` + home(...a);
+document.head.insertAdjacentHTML('beforeend', `<style>.card{border-radius:16px;box-shadow:0 4px 14px #13234a14}input,textarea,select{border-radius:10px}input:focus,textarea:focus,select:focus{outline:2px solid #1558c5;outline-offset:1px}.beh-hub{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:0 0 14px}.beh-hub a{background:linear-gradient(135deg,#1558c5,#0d3b8c);color:#fff!important;border-radius:16px;padding:14px;text-align:center;text-decoration:none;font-weight:700}.beh-hub span{display:block;font-size:28px}</style>`);
 render();
 })();

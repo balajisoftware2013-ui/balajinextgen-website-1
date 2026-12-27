@@ -7,6 +7,7 @@ const DESK_TYPES = { 'image/jpeg': 1, 'image/png': 1, 'image/webp': 1, 'applicat
 function setupDesk() {
   ['Doubts', 'Forms', 'Answers'].forEach(deskFolder_);
   deskStyle_();
+  scoreSheet_();
   Logger.log('Sheet: ' + deskSheet_().getParent().getUrl());
   Logger.log('Folder: ' + deskRoot_().getUrl());
 }
@@ -67,7 +68,7 @@ function doPost(e) {
   let out;
   try {
     const q = JSON.parse(e.postData.contents);
-    const fn = { submit: deskSubmit_, mine: deskMine_, list: deskList_, answer: deskAnswer_, file: deskFile_ }[q.action];
+    const fn = { submit: deskSubmit_, mine: deskMine_, list: deskList_, answer: deskAnswer_, file: deskFile_, score: deskScore_, rank: deskRank_ }[q.action];
     if (!fn) throw new Error('Unknown action');
     out = { ok: true, data: fn(q) };
   } catch (err) { out = { ok: false, error: String(err.message || err) }; }
@@ -161,4 +162,55 @@ function deskFile_(q) {
   if (!d.files.concat(d.answerFiles).some(function (f) { return f.id === q.fileId; })) throw new Error('Not found');
   const b = DriveApp.getFileById(q.fileId).getBlob();
   return { name: b.getName(), type: b.getContentType(), data: Utilities.base64Encode(b.getBytes()) };
+}
+
+// Test and practice scores: one row per student device and test, best attempt only.
+function scoreSheet_() {
+  const ss = deskSheet_().getParent();
+  let sh = ss.getSheetByName('scores');
+  if (!sh) {
+    sh = ss.insertSheet('scores');
+    sh.appendRow(['Key', 'Name', 'Mobile', 'Test', 'Score', 'Max', 'Date']);
+    sh.setFrozenRows(1);
+    sh.getRange(1, 1, 1, 7).setBackground('#1558c5').setFontColor('#ffffff').setFontWeight('bold');
+    sh.setColumnWidth(2, 180).setColumnWidth(4, 320);
+    sh.hideColumns(1);
+  }
+  return sh;
+}
+function deskScore_(q) {
+  if (!/^[\w-]{16,60}$/.test(q.key)) throw new Error('Bad request');
+  const name = deskText_(q.name, 60), phone = deskText_(q.phone, 10);
+  if (!name || !/^\d{10}$/.test(phone)) throw new Error('Name and 10-digit mobile are required');
+  return locked_(function () {
+    const sh = scoreSheet_(), rows = sh.getDataRange().getValues().slice(1), at = {};
+    rows.forEach(function (r, i) { if (r[0] === q.key) { at[r[3]] = i; r[1] = name; r[2] = phone; } });
+    (q.results || []).slice(0, 50).forEach(function (t) {
+      const test = deskText_(t.test, 100), max = Number(t.max), score = Math.max(0, Number(t.score));
+      if (!test || !(max > 0 && max <= 1000) || !(score <= max)) return;
+      const row = [q.key, name, phone, test, score, max, deskNow_()], i = at[test];
+      if (i === undefined) { if (rows.length < 20000) at[test] = rows.push(row) - 1; }
+      else if (score / max > rows[i][4] / rows[i][5]) rows[i] = row;
+    });
+    if (rows.length) sh.getRange(2, 1, rows.length, 7).setValues(rows.map(function (r) {
+      return [r[0], "'" + r[1], "'" + r[2], "'" + r[3], r[4], r[5], "'" + r[6]];
+    }));
+    return true;
+  });
+}
+// Rank: total points, then accuracy, then number of tests. Mobile numbers are for staff only.
+function deskRank_(q) {
+  const staff = q.pin ? deskRole_(q.pin) : '', map = {};
+  scoreSheet_().getDataRange().getValues().slice(1).forEach(function (r) {
+    const s = map[r[0]] || (map[r[0]] = { key: r[0], name: String(r[1]), phone: String(r[2]), points: 0, max: 0, tests: 0 });
+    s.points += Number(r[4]); s.max += Number(r[5]); s.tests++;
+  });
+  const all = Object.keys(map).map(function (k) {
+    const s = map[k]; s.accuracy = Math.round(100 * s.points / s.max); return s;
+  }).sort(function (a, b) { return b.points - a.points || b.accuracy - a.accuracy || b.tests - a.tests; });
+  return all.map(function (s, i) {
+    const words = s.name.split(/\s+/);
+    return { rank: i + 1, me: s.key === q.key, points: s.points, accuracy: s.accuracy, tests: s.tests,
+      name: staff ? s.name : words[0] + (words[1] ? ' ' + words[1].charAt(0) + '.' : ''), phone: staff ? s.phone : '' };
+  }).filter(function (s) { return staff || s.rank <= 50 || s.me; });
 }

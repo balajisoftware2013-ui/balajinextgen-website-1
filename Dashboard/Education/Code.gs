@@ -2,9 +2,7 @@
 const TYPES = ['videos', 'batches', 'lectures', 'questions', 'doubts'];
 
 function doGet() {
-  return HtmlService.createHtmlOutputFromFile('Index')
-    .setTitle('Balaji Education Hub')
-    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+  return ContentService.createTextOutput('Balaji Education Hub backend is running.');
 }
 
 function sheet_(type) {
@@ -74,7 +72,7 @@ function replyDoubt(id, answer, pin) {
 
 // Students are kept in their own tab and are only readable with the admin PIN.
 const COLS = ['roll','date','name','parent','phone','pphone','school','address','batch','fee','coupon','payable'];
-const FEES={c_tally:999,c_gst:999,c_excel:999,c_erp:999,c_tax:999,c_digital:999,c_all:2999};
+const FEES={c_tally:999,c_gst:999,c_excel:999,c_erp:999,c_tax:999,c_digital:999,c_all:2999,c_xl1:999,c_xl2:999,c_xl3:999};
 const COUPONS={};
 function studentSheet_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
