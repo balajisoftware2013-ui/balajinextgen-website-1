@@ -67,7 +67,7 @@ window.lvRemove = id => run(() => call('contentRemove', { pin, id }), 'Removed')
 window.lvUpload = () => run(async () => {
   for (const type of ['batches', 'lectures', 'videos'])
     for (const item of S[type] || [])
-      if (!item.shared && !/^(v[0-4]|b[12])$/.test(item.id)) await call('contentSave', { pin, type, item });
+      if (!item.shared && !/^(v[0-4]|b[12]|l[123])$/.test(item.id)) await call('contentSave', { pin, type, item });
 }, 'Items on this device are now published');
 function drawShared() {
   if ($('lvBatch')) $('lvBatch').innerHTML = S.batches.map(b => `<option value="${x(b.id)}">${x(b.name)}</option>`).join('');

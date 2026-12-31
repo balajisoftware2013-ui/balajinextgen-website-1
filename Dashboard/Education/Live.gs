@@ -36,6 +36,7 @@ function chatSend_(q) {
   if (!/^[\w-]{16,60}$/.test(q.key)) throw new Error('Bad request');
   const name = staff ? 'Teacher' : deskText_(q.name, 40), text = deskText_(q.text, 300);
   if (!name || !text) throw new Error('Name and message are required');
+  if (!staff && /teacher|admin|sir|madam/i.test(name.split(/\s+/).filter(function (w) { return /^(teacher|admin|sir|madam)$/i.test(w); }).join(' '))) throw new Error('Please use your own name');
   if (!staff && !liveInfo_().chat) throw new Error('Chat is off');
   const cache = CacheService.getScriptCache();
   if (!staff && liveRows_('blocked').some(function (b) { return b.id === q.key; })) throw new Error('You are blocked from chat');
