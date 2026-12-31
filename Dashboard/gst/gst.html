@@ -2719,7 +2719,7 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
 <!-- ADD CLIENT MODAL -->
 
 <script>'use strict';
-const GST=window.GST={build:'GST-2026.12.31-source-validation-v8',client:null,sales:[],books:[],portal2b:[],filings:[],irpPayloads:[],page:'dashboard',period:new Date().toISOString().slice(0,7),posting:false};
+const GST=window.GST={build:'GST-2026.12.31-amendment-evidence-v9',client:null,sales:[],books:[],portal2b:[],filings:[],irpPayloads:[],page:'dashboard',period:new Date().toISOString().slice(0,7),posting:false};
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const BNXMoneyFmt=new Intl.NumberFormat('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2}); const cash=n=>'₹'+BNXMoneyFmt.format(Number(n||0));
 function finite(v){if(v===null||v===undefined||v===''||!Number.isFinite(Number(v)))throw Error('A numeric source amount is missing');return Number(v)}
@@ -3783,10 +3783,16 @@ const BNXAnnualFix = (() => {
     for(const period of Object.keys(filed||{}).sort()){
       if(period>nextEnd)break;const f=filed[period]||{},d=f.r1Detail;
       if(!d){ // PDF-only net differential, never treat as an invoice revision.
-        if(period>=ystart&&period<=yend&&f.r1SummaryAmend){for(const a of f.r1SummaryAmend){
-          if(a.unresolved){warnings.push(period+' '+a.label+': differential columns ambiguous; import JSON');continue;}
-          acc(a.t,a.cl);audit.push({period,section:a.label,status:'PDF_NET_SCOPE_REVIEW',delta:a.t,classification:a.cl});
-          warnings.push(period+' '+a.label+': summary net only; original invoice FY cannot be verified from PDF');}}
+        if(period>=ystart&&period<=yend&&Array.isArray(f.r1SummaryAmend)){
+          const monthly=zero();
+          for(const a of f.r1SummaryAmend){
+            if(a.unresolved||!a.t){warnings.push(period+' '+a.label+': '+(a.reason||'differential columns ambiguous')+'; import JSON');audit.push({period,section:a.label,status:'PDF_UNRESOLVED',delta:a.t||null,classification:a.cl});continue;}
+            acc(a.t,a.cl);if(a.cl!=='NONTAX')addT(monthly,a.t);else{result.nonTaxPlus=r2(result.nonTaxPlus+Math.max(0,a.t.txval||0));result.nonTaxMinus=r2(result.nonTaxMinus+Math.max(0,-(a.t.txval||0)));}
+            if(nz(a.t)){audit.push({period,section:a.label,status:'PDF_NET_SCOPE_REVIEW',delta:a.t,classification:a.cl});
+            warnings.push(period+' '+a.label+': summary net only; original invoice FY cannot be verified from PDF');}
+          }
+          byMonth[period]=monthly;
+        }
         if(period>=ystart&&period<=yend&&!f.r1SummaryAmend&&/\.pdf$/i.test(f.source||''))warnings.push(period+': re-import the GSTR-1 PDF or JSON to capture amendment sections.');
         continue;
       }
@@ -3819,19 +3825,42 @@ const BNXAnnualFix = (() => {
   }
   // PDF summaries carry only net differentials, not invoice-level identities.
   function summaryAmend(tokens){
-    const s=tokens.join(' ').replace(/\u2212/g,'-'), re=/(?:\b9A\s*[-–:]?\s*Amendment|\b9C\s*[-–:]?\s*Amended|\b10\s*[-–:]?\s*(?:Amendment|Amended))/gi;
-    let hits=[...s.matchAll(re)],out=[];
+    const s=(Array.isArray(tokens)?tokens.join(' '):String(tokens||'')).replace(/<PARSED TEXT FOR PAGE:[^>]*>/gi,' ').replace(/[\u2212\u2013\u2014]/g,'-').replace(/\u00a0/g,' ').replace(/\s+/g,' ');
+    const heading=/\b(9A|9B|9C|10|11A|11B|12|13|14|15)\s*(?:\([^)]*\)\s*,?\s*)?\s*[-:]?\s*(?:Amendment(?:s)?|Amended|Credit\/Debit|Credit\s*\/\s*Debit|Advances?|Adjustment|HSN|Documents|Supplies)/gi;
+    const hits=[...s.matchAll(heading)],out=[];
+    const nums=raw=>{
+      const m=raw.match(/(?:\(\s*-?[\d,]+\.\d{2}\s*\)|[+-]?[\d,]+\.\d{2})(?:\s+(?:\(\s*-?[\d,]+\.\d{2}\s*\)|[+-]?[\d,]+\.\d{2}|-(?=\s|$)))*/);
+      if(!m)return [];
+      const vals=(m[0].match(/\(\s*-?[\d,]+\.\d{2}\s*\)|[+-]?[\d,]+\.\d{2}|-(?=\s|$)/g)||[]);if(vals.length>5&&vals.at(-1)==='-')vals.pop();return vals.map(x=>money(x.replace(/\s/g,'')));
+    };
+    function vector(values,cl,layout){
+      if(values.length===5)return Object.fromEntries(H.map((k,j)=>[k,values[j]]));
+      if(layout==='interstate'&&values.length===3)return {txval:values[0],iamt:values[1],camt:0,samt:0,csamt:values[2]};
+      if(cl==='NONTAX'&&values.length===1)return {...zero(),txval:values[0]};
+      // Known non-applicable tax cells in zero-only subtables; never manufacture a nonzero tax allocation.
+      if(values.length&&values.length<=5&&values.every(x=>x===0))return zero();
+      return null;
+    }
     for(let i=0;i<hits.length;i++){
-      const start=hits[i].index,stop=Math.min(hits[i+1]?.index??s.length,start+2600),chunk=s.slice(start,stop);
-      const at=chunk.search(/Net\s+Differential\s+(?:amount|value)/i);
-      if(at<0)continue;
-      const header=chunk.slice(0,at), label=header.split(/Amended amount|Total\s+\d/i)[0].slice(0,200);
-      const cl=/reverse charge|without payment|EXPWOP|SEZWOP/i.test(header)&&!/with payment/i.test(header)?'NONTAX':/unregistered|B2C\b|B2CL|B2CS|CDNUR/i.test(header)&&!/registered persons.*B2B/i.test(header)?'B2C':'REGISTERED';
-      const tail=chunk.slice(at).replace(/^.*?\)\s*(?:[-–]\s*Total)?\s*/,'').trim(),values=(tail.match(/(?<!\d)-?[\d,]+\.\d{2}|(?<=\s)-(?=\s)/g)||[]).slice(0,5);
-      if(values.length!==5){out.push({label,cl,unresolved:true});continue;}
-      const t=Object.fromEntries(H.map((k,j)=>[k,money(values[j])]));
-      // PDF 9C label may use credit minus debit: do not assume sign; require JSON for nonzero 9C.
-      out.push({label,cl,t,unresolved:/^9C\b/i.test(label)&&nz(t)});
+      const code=hits[i][1].toUpperCase();if(!['9A','9C','10'].includes(code))continue;
+      const chunk=s.slice(hits[i].index,hits[i+1]?.index??s.length);
+      const first=chunk.search(/\b(?:Amended amount|Net differential amount|Total (?:Amended|Net differential))/i);
+      const header=chunk.slice(0,first<0?Math.min(240,chunk.length):first),label=header.trim().slice(0,260);
+      let cl=code==='10'||/\b(?:B2CL|B2CS|B2C\s*\(Others\)|CDNURA)\b|\bun-?registered person/i.test(header)?'B2C':/\bB2B Reverse charge\b|\breverse charge\b(?! supplies\))/i.test(header)&&!/B2B Regular|other than reverse charge/i.test(header)?'NONTAX':'REGISTERED';
+      const mixed=/EXPWP\s*\/\s*EXPWOP|SEZWP\s*\/\s*SEZWOP|with\s*\/\s*without payment/i.test(header);
+      const layout=/B2CL|CDNURA|Export supplies|SEZ.*(?:units|developers)|EXPWP|SEZWP/i.test(header)?'interstate':'full';
+      const ns=[...chunk.matchAll(/\b(Total\s+)?Net\s+differential\s+(?:amount|value)\b/gi)];
+      if(!ns.length){out.push({label,cl,code,unresolved:true,reason:'No net differential row found'});continue;}
+      // Combined totals are the authoritative summary; do not add GSTR-1, 1A and combined totals together.
+      const sel=ns.findLast(x=>!!x[1])||ns[0];
+      const endOfRow=ns.find(x=>x.index>sel.index)?.index??chunk.length;
+      const tail=chunk.slice(sel.index+sel[0].length,Math.min(endOfRow,sel.index+sel[0].length+460));
+      const v=nums(tail),t=vector(v,cl,layout);
+      if(!t){out.push({label,cl,code,unresolved:true,reason:'Tax columns could not be mapped',rawValues:v});continue;}
+      // 9C net amended-note wording is not necessarily amended minus original; and mixed zero-rated
+      // categories need WP/WOP invoice evidence before assigning a nonzero total to Table 4 or 5.
+      const reason=code==='9C'&&nz(t)?'Verify signed revised-versus-original note differential from JSON':mixed&&nz(t)?'Separate with-tax and without-tax amendment documents':null;
+      out.push({label,cl,code,t,combined:!!sel[1],unresolved:!!reason,...(reason?{reason}:{})});
     }return out;
   }
   // Direct XML reader deliberately ignores sheet dimension: GSTN 8A files may declare header-only dimensions.
@@ -4721,10 +4750,10 @@ async function importOne(file) {
 async function importMany(items) {   /* items: [{file, fp?, name?}] */
   requireClient(); if(G4.switchingClient)throw Error('Client switch in progress. Try upload again.'); G4.clientImportCount=(G4.clientImportCount||0)+1;try{const msgs = [];
   for (const it of items) { const fp = it.fp || (it.file.name + '|' + it.file.size + '|' + it.file.lastModified), nm = it.name || it.file.name;
-    try { const m = await importOne(it.file); GST.importedFiles[fp] = { ok: true, msg: m, at: Date.now(), name: nm, annualCaptureVersion:9 }; msgs.push('✓ ' + nm + ' → ' + m); }
+    try { const m = await importOne(it.file); GST.importedFiles[fp] = { ok: true, msg: m, at: Date.now(), name: nm, annualCaptureVersion:9, amendmentCaptureVersion:2 }; msgs.push('✓ ' + nm + ' → ' + m); }
     catch (e) { const other = /^SKIP: |is not the active client|does not match active client/.test(e.message) || (it.auto && /^(not a GSTR|no return tables|CSV name must|workpaper \/ backup)/.test(e.message));
       if (other) { GST.importedFiles[fp] = { ok: false, skip: true, msg: e.message.replace(/^SKIP: /, ''), at: Date.now(), name: nm, annualCaptureVersion:3 }; if (!it.auto) msgs.push('– ' + nm + ': skipped — ' + e.message.replace(/^SKIP: /, '')); continue; }
-      GST.importedFiles[fp] = { ok: false, msg: e.message, at: Date.now(), name: nm, annualCaptureVersion:9 }; msgs.push('✗ ' + nm + ': ' + e.message); } }
+      GST.importedFiles[fp] = { ok: false, msg: e.message, at: Date.now(), name: nm, annualCaptureVersion:9, amendmentCaptureVersion:2 }; msgs.push('✗ ' + nm + ': ' + e.message); } }
   silentSave(); drawGST(); return msgs;
   }finally{G4.clientImportCount=Math.max(0,(G4.clientImportCount||1)-1);}
 }
@@ -4819,6 +4848,7 @@ function needsRead(x, manual) {
   if(old.annualCaptureVersion!==9 && /\.pdf$/i.test(x.file.name) && (/GSTR[-_ ]?9(?:C)?\b|GSTR9(?:C)?_/i.test(x.name||x.file.name)||/GSTR-9(?:C)? FY/i.test(old.msg||''))){
     return true;
   }
+  if(!old.skip&&/\.pdf$/i.test(x.file.name)&&/GSTR[-_ ]?1(?:and1A|A)?(?:_|\b)/i.test(x.file.name)&&old.amendmentCaptureVersion!==2){return true;}
   /* "Scan now" / choosing the folder reads every portal file again; a month is replaced, never doubled */
   if (manual && /gstr|2b|3b|ledger|r9[_ -]?8a|table[_ -]?8a|\.zip$/i.test(x.file.name)) return true;
   if (/^GSTR[-_ ]?1\b|^GSTR1_/i.test(x.file.name) && /\.pdf$/i.test(x.file.name) && !old.skip) {
@@ -16296,9 +16326,9 @@ root.BNXAnnualAmountEvidence={bookContributors,monthRows,priorRows,model,open,ta
   function rows(A){
     var R=[],g=function(t){R.push({g:t});},r=function(no,label,v,tot){R.push({no:no,label:label,v:z(v),tot:!!tot});},T=function(n){return {txval:n};};
     g('Table 4 · Sales on which tax is payable');
-    r('4A','Supplies to unregistered persons (B2C)',A.t4a);r('4B','Supplies to registered persons (B2B)',A.t4b);r('4C','Exports with tax',A.t4c);r('4D','SEZ with tax',A.t4d);
+    r('4A','Supplies to unregistered persons (B2C)'+(!A.bnx45?.manual?.['4A']&&!(A.portal4Use&&A.portal4Reference?.['4A'])&&A.r1AmendAuto?.b2c&&K.some(k=>Math.abs(A.r1AmendAuto.b2c[k]||0)>.005)?' · incl. B2C amendments':''),A.t4a);r('4B','Supplies to registered persons (B2B)',A.t4b);r('4C','Exports with tax',A.t4c);r('4D','SEZ with tax',A.t4d);
     r('4E','Deemed exports',A.t4e);r('4F','Advances (tax paid, no invoice)',A.t4f);r('4G','Inward supplies on reverse charge',A.t4g);r('4G1','E-commerce supplies u/s 9(5)',A.t4g1);
-    r('4H','Sub-total (4A to 4G1)',A.t4h,true);r('4I','Less: credit notes',A.t4i);r('4J','Add: debit notes',A.t4j);r('4K','Add: amendments',A.t4k);r('4L','Less: amendments',A.t4l);
+    r('4H','Sub-total (4A to 4G1)',A.t4h,true);r('4I','Less: credit notes',A.t4i);r('4J','Add: debit notes',A.t4j);r('4K','Add: amendments (4B–4E / notes)',A.t4k);r('4L','Less: amendments (4B–4E / notes)',A.t4l);
     r('4M','Sub-total of notes and amendments (4I to 4L)',A.t4m,true);r('4N','Total on which tax is payable',A.t4n,true);
     g('Table 5 · Sales with no tax payable');
     r('5A','Exports without tax',A.t5a);r('5B','SEZ without tax',A.t5b);r('5C','Reverse charge supplies (buyer pays)',A.t5rc);r('5C1','E-commerce operator pays tax u/s 9(5)',A.t5eco);
@@ -16714,7 +16744,7 @@ root.BNXAnnualAmountEvidence={bookContributors,monthRows,priorRows,model,open,ta
     window.BNXITC678Refresh=function(){const old=part;try{part='gst';return prefillITC()}finally{part=old}};
     function itcRows(n){var base=(groups[3]||[]).concat(groups[4]||[]),defs={6:[['6A','Total ITC availed through GSTR-3B'],['6A1','ITC of preceding FY availed in current FY (excluding Rule 37 / 37A reclaims)'],['6A2','Net ITC of current FY (6A − 6A1)'],['6B','Other inward supplies'],['6B','Inputs'],['6B','Capital goods'],['6B','Input services'],['6C','Reverse charge – unregistered suppliers'],['6C','Inputs'],['6C','Capital goods'],['6C','Input services'],['6D','Reverse charge – registered suppliers'],['6D','Inputs'],['6D','Capital goods'],['6D','Input services'],['6E','Import of goods including SEZ'],['6E','Inputs'],['6E','Capital goods'],['6F','Import of services'],['6G','ITC received from ISD'],['6H','ITC reclaimed'],['6I','Subtotal (B to H)'],['6J','Difference I − A2'],['6K','TRAN-I'],['6L','TRAN-II'],['6M','ITC-01 / ITC-02 / ITC-02A (other than GSTR-3B and TRAN forms)'],['6N','Subtotal (K to M)'],['6O','Total ITC availed (I + N)']],7:[['7A','As per Rule 37'],['7A1','As per Rule 37A'],['7A2','As per Rule 38'],['7B','As per Rule 39'],['7C','As per Rule 42'],['7D','As per Rule 43'],['7E','As per section 17(5) — Ineligible ITC'],['7F','TRAN-I reversal'],['7G','TRAN-II reversal'],['7H','Other reversals (H1 in supplied return)'],['7I','Total ITC reversed'],['7J','Net ITC available (6O − 7I)']],8:[['8A','ITC as per GSTR-2B / official Table 8A'],['8B','ITC as per Table 6B'],['8C','ITC availed in next FY'],['8D','Difference A − B − C'],['8E','ITC available but not availed'],['8F','ITC available but ineligible'],['8G','IGST paid on import of goods'],['8H','IGST credit availed on import of goods'],['8H1','IGST credit availed next FY'],['8I','Difference G − H − H1'],['8J','Import ITC not availed'],['8K','Total ITC to be lapsed']]};var seen=new Set(), auto=prefillITC();return defs[n].map(d=>{var first=!seen.has(d[0]), old=first&&base.find(r=>String(r.cells[0])===d[0]), p=first?auto[d[0]]:auto[d[0]+':'+({'Inputs':'inputs','Capital goods':'capital','Input services':'services'}[d[1]]||'')];seen.add(d[0]);if(!p&&/^6A[12]$/.test(d[0]))return {tot:d[0]==='6A2',cells:[d[0],d[1]+' · review required',null,null,null,null,null]};if(p)return {tot:/^(6A|6A2|6I|6J|6N|6O|7I|7J|8D)$/.test(d[0]),evidence:{kind:p.kind,category:p.category,label:p.label},cells:[d[0],d[1]+' · '+p.label,null,p.v.camt,p.v.samt,p.v.iamt,p.v.csamt]};return (n===8&&old&&!['8B','8D','8H','8I','8J','8K'].includes(d[0]))?{...old,cells:[d[0],d[1],...old.cells.slice(2)]}:{tot:/^(6[IJNO]|7[IJ]|8[IK])$/.test(d[0]),cells:[d[0],d[1],null,null,null,null,null]};});}
     function extra(n){if(n===9)return paid();if(n===10||n===14){var tmp=document.createElement('div');tmp.innerHTML=other('10');return Array.from(tmp.children).filter(e=>n===14?/Table 14/.test(e.textContent):!/Table 14/.test(e.textContent)).map(e=>e.outerHTML).join('');}if(n===17||n===18){var tmp=document.createElement('div');tmp.innerHTML=other('17');return Array.from(tmp.children).slice(n===17?0:2,n===17?2:4).map(e=>e.outerHTML).join('');}return other(String(n));}
-    function content(n){try{if(n===4||n===5){var list=groups[n-3]||[];if(n===5)list=list.flatMap(r=>{if(r.cells[0]!=='5D/E')return [r];const A=draft(part==='books'?'books':'gst'),q=A.bnx45?.split;if(!q?.known)return [r];return [{...r,cells:['5D','Exempted supplies',q.d,null,null,null,null]},{...r,cells:['5E','Nil-rated supplies',q.e,null,null,null,null]}];});return grid(list,n);}if(n>=6&&n<=8){var rr=itcRows(n),panel=(n>=6&&n<=8)&&part==='gst'&&itcModel?window.BNXRestaurantAnnual.controlPanel(GST,itcModel,annualRef(),fmt):'';return panel+(part==='gst'?window.BNXITC678?.bar(itcModel,n)||'':'')+grid(rr,n)};return extra(n);}catch(e){console.warn('Annual section calculation review',e);return '<div class="annual-calc-status" role="status">This table needs a source review. '+esc(e.message||'Calculation unavailable')+' <button data-a="refreshdraft">Retry draft</button></div>'+(n>=6&&n<=8?grid((groups[n===8?4:3]||[]).filter(r=>String(r.cells[0]).startsWith(String(n))),n):'');}}
+    function content(n){try{if(n===4||n===5){var list=groups[n-3]||[];if(n===5)list=list.flatMap(r=>{if(r.cells[0]!=='5D/E')return [r];const A=draft(part==='books'?'books':'gst'),q=A.bnx45?.split;if(!q?.known)return [r];return [{...r,cells:['5D','Exempted supplies',q.d,null,null,null,null]},{...r,cells:['5E','Nil-rated supplies',q.e,null,null,null,null]}];});return grid(list,n)+(n===4&&part==='gst'?window.BNXAmendmentEvidence?.render(draft('gst'),GST,annualRef(),fmt)||'':'');}if(n>=6&&n<=8){var rr=itcRows(n),panel=(n>=6&&n<=8)&&part==='gst'&&itcModel?window.BNXRestaurantAnnual.controlPanel(GST,itcModel,annualRef(),fmt):'';return panel+(part==='gst'?window.BNXITC678?.bar(itcModel,n)||'':'')+grid(rr,n)};return extra(n);}catch(e){console.warn('Annual section calculation review',e);return '<div class="annual-calc-status" role="status">This table needs a source review. '+esc(e.message||'Calculation unavailable')+' <button data-a="refreshdraft">Retry draft</button></div>'+(n>=6&&n<=8?grid((groups[n===8?4:3]||[]).filter(r=>String(r.cells[0]).startsWith(String(n))),n):'');}}
     var n=FORM_TABLES[formStep],FY=months()[0].slice(0,4)+'-'+String(+months()[0].slice(0,4)+1).slice(-2),I=window.BNXAnnualStepUI.icon;
     var label=x=>'Table '+(x===10?'10–13':x)+' · '+names[x];
     var nav='<div class="annual-stepbar"><div class="annual-stepnav"><button type="button" class="annual-prev" data-a="prev" '+(style==='cards'||formStep===0?'disabled':'')+'><span class="annual-dir-arrow" aria-hidden="true">←</span><span>Previous</span></button><select data-annual-g9-step aria-label="GSTR-9 table"><option value="cards" '+(style==='cards'?'selected':'')+'>Card overview</option>'+FORM_TABLES.map((x,i)=>'<option value="'+i+'" '+(style!=='cards'&&formStep===i?'selected':'')+'>'+esc(label(x))+'</option>').join('')+'</select><button type="button" class="annual-next" data-a="next" '+(style!=='cards'&&formStep===FORM_TABLES.length-1?'disabled':'')+'><span>Next</span><span class="annual-dir-arrow" aria-hidden="true">→</span></button></div><div class="annual-actions">'+'<button type="button" class="annual-return-switch" data-a="9c" title="Open GSTR-9C reconciliation statement" aria-label="Open GSTR-9C reconciliation statement">GSTR-9C <span aria-hidden="true">→</span></button>'+I('home','GSTR-9 Home · first table','data-a="annualhome"')+I('cards','Card overview','data-s="cards"',style==='cards')+I('form','Form view','data-s="portal"',style!=='cards')+I('gst','GST return draft','data-p="gst"',part==='gst')+I('books','Books draft','data-p="books"',part==='books')+I('refresh','Refresh annual draft','data-a="refreshdraft"')+I('upload','Capture financial year books','data-a="fy"')+I('review','Review ITC','data-a="itcreview"')+I('rcm','RCM 4G · month-wise source and filed PDF comparison','data-a="rcmaudit"')+'<button type="button" data-annual-sources title="Check auto capture and pending uploads">Sources</button>'+'<button type="button" class="annual-evidence-help" data-ae-help title="Required returns and folder capture" aria-label="Required returns and folder capture">?</button><button class="annual-evidence-help" type="button" data-ae-fit title="Toggle compact / normal form" aria-label="Toggle Auto Fit / normal form"><span class="ae-fit-on">Auto Fit</span><span class="ae-fit-off">Normal</span></button>'+I('audit','Audit and correction','data-bnxf-audit')+I('download','Export annual CSV workpaper','data-a="allcsv"')+I('json','Portal JSON preparation','data-ae-export="9"')+I('print','Print current form','onclick="window.print()"')+I('more','More offline and export tools','data-annual-more aria-haspopup="true" aria-expanded="false"')+'</div></div>';
@@ -19917,8 +19947,9 @@ function storeAnnualSummary(S,file){
   const re=new RegExp('Total Liability \\(Outward supplies other than Reverse charge\\)\\s*[-–]\\s*\\(GSTR-1 and GSTR-1A\\)\\s+'+fiveRx,'i'),m=S.match(re);
   if(!m)throw Error('Could not verify annual GSTR-1 liability rows. Monthly data unchanged.');
   const v=m.slice(1).map(x=>Number(x.replace(/,/g,'')));
-  ann().finalReference1={gstin:GST.client.gstin,fy:year(),turn:v[0],tax:v.slice(1),file,importedAt:new Date().toISOString()};
-  return 'FY GSTR-1/1A summary saved independently (outward taxable liability); monthly data unchanged.';
+  const amendmentRows=window.BNXAnnualFix?.summaryAmend(S.split(/\s+/))||[];
+  ann().finalReference1={gstin:GST.client.gstin,fy:year(),turn:v[0],tax:v.slice(1),file,amendmentRows,amendmentCaptureVersion:2,importedAt:new Date().toISOString()};
+  return 'FY GSTR-1/1A summary saved independently · '+amendmentRows.length+' amendment sections; monthly data unchanged.';
  }
  if(isAnnualSummary(S))return store3BReference(S,file);
  throw Error('Not an annual summary.');
@@ -23264,6 +23295,53 @@ body :is(#pg-gstr1,#pg-gstr3b,#pg-gstr9,#pg-gstr9c) table tbody tr>:nth-child(1)
 body :is(#pg-gstr1,#pg-gstr3b,#pg-gstr9,#pg-gstr9c) table :is(small){color:#333!important}
 </style>
 
+
+<style id="bnx-amendment-evidence-colours-v9">
+.bnx-amend-evidence{margin:10px 0 6px;border:1px solid #d7c5b8;border-radius:7px;background:white;color:#18364d;overflow:hidden}
+.bnx-amend-evidence>summary{cursor:pointer;padding:10px 12px;background:#fbe7d9;color:#173b5c;font-weight:700}
+.bnx-amend-evidence .bae-body{padding:10px 12px}
+.bnx-amend-evidence .bae-note{font-size:12px;line-height:1.45;margin:6px 0;color:#52687b}
+.bnx-amend-evidence .bae-scroll{overflow-x:auto}
+.bnx-amend-evidence table{border-collapse:collapse;width:100%;font-size:13px;min-width:690px}
+.bnx-amend-evidence th{background:#173b5c!important;color:#fff!important;padding:6px 8px;white-space:normal}
+.bnx-amend-evidence td{background:white!important;color:#18364d!important;border:1px solid #d7c5b8;padding:6px 8px;text-align:right;white-space:nowrap}
+.bnx-amend-evidence td:first-child{text-align:left;white-space:normal}
+.bnx-amend-evidence tr.bae-total td{background:#fbe7d9!important;font-weight:700}
+.bnx-amend-evidence tr.bae-review td:first-child{color:#966000!important}
+.bnx-amend-evidence button{padding:5px 9px;border:1px solid #b7c9da;border-radius:5px;background:#fff;color:#173b5c;font-weight:600}
+.bnx-amend-evidence .bae-actions{display:flex;flex-wrap:wrap;gap:6px;margin:7px 0}
+</style>
+<script id="bnx-amendment-evidence-v9">
+(()=>{
+'use strict';
+const K=['txval','iamt','camt','samt','csamt'],names=['Taxable value','IGST','CGST','SGST / UTGST','Cess'],N=x=>x!==null&&x!==undefined&&String(x).trim()!==''&&Number.isFinite(+x),valid=v=>!!v&&K.every(k=>N(v[k])),Z=()=>Object.fromEntries(K.map(k=>[k,0])),R=n=>Math.round(n*100)/100,add=(a,b,sg=1)=>Object.fromEntries(K.map(k=>[k,R((+a[k]||0)+sg*(+b?.[k]||0))])),nz=v=>valid(v)&&K.some(k=>Math.abs(v[k])>.005),E=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),fy=p=>+p.slice(0,4)-(+p.slice(5,7)<4?1:0);
+const reference=(g,a)=>{const f=a?.finalReference1;if(!f||f.gstin!==g.client?.gstin||Number(f.fy)!==fy(g.period)||!Array.isArray(f.amendmentRows))return null;const b2c=f.amendmentRows.filter(r=>r.cl==='B2C'&&!r.unresolved&&valid(r.t));return {file:f.file,rows:f.amendmentRows,b2c:b2c.length?b2c.reduce((v,r)=>add(v,r.t),Z()):null};};
+function model(A,g,a){
+ const auto=A.r1AmendAuto||{},b=valid(auto.b2c)?auto.b2c:null,ref=reference(g,a),portal=!!(A.portal4Use&&A.portal4Reference?.['4A']),manual=!!A.bnx45?.manual?.['4A'],captured=(A.r1AmendAudit||[]).filter(r=>r.classification==='B2C'&&valid(r.delta)&&['CURRENT_FY','PDF_NET_SCOPE_REVIEW'].includes(r.status)),used=!!b&&!portal&&!manual;
+ const details=(A.r1AmendAudit||[]).filter(r=>valid(r.delta)?nz(r.delta)||!['NO_CHANGE','CURRENT_FY','PDF_NET_SCOPE_REVIEW'].includes(r.status):true);
+ return {b,ref,portal,manual,captured,used,base:used&&valid(A.t4a)?add(A.t4a,b,-1):null,net:valid(A.t4a)?A.t4a:null,k:valid(A.t4k)?A.t4k:null,l:valid(A.t4l)?A.t4l:null,details,warnings:A.r1AmendWarnings||[]};
+}
+function render(A,g,a,fmt){
+ if(!g?.client||!A)return '';const m=model(A,g,a),fmt1=v=>v==null?'—':fmt(v),tr=(label,v,cls='')=>'<tr'+(cls?' class="'+cls+'"':'')+'><td>'+E(label)+'</td>'+K.map(k=>'<td>'+fmt1(v?.[k])+'</td>').join('')+'</tr>';
+ const headline=nz(m.b)?' · B2C net '+fmt(m.b.txval)+' (included in 4A when monthly source is used)':nz(m.ref?.b2c)?' · annual source B2C net '+fmt(m.ref.b2c.txval):' · view capture / review';
+ let h='<details class="bnx-amend-evidence"><summary>Amendment capture · GSTR-1 / 1A'+E(headline)+'</summary><div class="bae-body"><p class="bae-note">B2C amendments flow into 4A; registered supplies and applicable notes use 4K/4L. Reductions remain signed in the evidence and are positive magnitude in 4L. The annual reference is never added to monthly figures a second time.</p><div class="bae-scroll"><table data-nototal="1"><thead><tr><th>Source / annual row</th>'+names.map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>';
+ if(m.base)h+=tr('4A before captured B2C amendments',m.base);
+ h+=tr(m.used?'B2C amendments already included in 4A':m.portal?'Monthly B2C amendments (reference only; 4A from GSTR-9 PDF)':m.manual?'Monthly B2C amendments (manual 4A override)':'Monthly B2C amendment evidence',m.b,m.captured.length?'':'bae-review');
+ h+=tr('4A net draft (do not add amendment again)',m.net,'bae-total')+tr('4K increases — eligible registered-supply amendments',m.k)+tr('4L reductions — eligible registered-supply amendments',m.l);
+ if(m.ref)h+=tr('Annual consolidated GSTR-1/1A B2C amendment (independent reference)',m.ref.b2c,'bae-total');
+ h+='</tbody></table></div>';
+ if(!m.captured.length&&!nz(m.b))h+='<p class="bae-note">No nonzero B2C amendment found in the current monthly source. Import original/revised GSTR-1 JSON or filed PDF; missing originals remain review, not assumed zero.</p>';
+ if(m.ref)h+='<p class="bae-note">Annual reference: '+E(m.ref.file)+'. Earlier-FY or mixed-sign transactions require invoice-level verification.</p>';
+ else h+='<p class="bae-note">To compare the annual consolidated amendment, re-import the FY GSTR-1/1A summary or scan your GST folder.</p>';
+ if(m.details.length){h+='<details><summary>Monthly source detail ('+m.details.length+')</summary><div class="bae-scroll"><table data-nototal="1"><thead><tr><th>Period · GSTR-1 section · status</th>'+names.map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+m.details.slice(0,300).map(q=>tr([q.period,q.section,q.originalNo,q.status].filter(Boolean).join(' · '),q.delta,/REVIEW|UNRESOLVED|NOT_FOUND/.test(q.status)?'bae-review':'')).join('')+'</tbody></table></div></details>';}
+ if(m.ref?.rows.length){h+='<details><summary>Annual source sections ('+m.ref.rows.length+')</summary><div class="bae-scroll"><table data-nototal="1"><thead><tr><th>Section / classification</th>'+names.map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+m.ref.rows.map(q=>tr(q.label+' · '+q.cl+(q.unresolved?' · REVIEW':''),q.t,q.unresolved?'bae-review':'')).join('')+'</tbody></table></div></details>';}
+ h+='<div class="bae-actions"><button type="button" data-bnx-amend-upload>Upload returns / annual summary</button><button type="button" data-bnx-amend-csv>Amendment CSV</button></div></div></details>';return h;
+}
+function csvRows(A,g,a){const m=model(A,g,a),row=(label,v)=>[label,...K.map(k=>valid(v)?v[k]:'')],out=[['GSTIN',g.client.gstin,'FY',fy(g.period)],['Source / row',...names],row('4A before captured B2C amendments',m.base),row('Monthly B2C amendments',m.b),row('Net 4A draft',m.net),row('4K increases',m.k),row('4L reductions',m.l),row('Annual GSTR-1/1A B2C reference',m.ref?.b2c),[],['Monthly period','Section','Invoice','Status',...names],...m.details.map(q=>[q.period,q.section,q.originalNo,q.status,...K.map(k=>valid(q.delta)?q.delta[k]:'')]),[],['Annual section','Classification','Status',...names],...(m.ref?.rows||[]).map(q=>[q.label,q.cl,q.unresolved?'Review':'Reference',...K.map(k=>valid(q.t)?q.t[k]:'')])];return out;}
+window.BNXAmendmentEvidence={model,render,csvRows};
+document.addEventListener('click',e=>{const b=e.target.closest('[data-bnx-amend-upload],[data-bnx-amend-csv]');if(!b)return;e.preventDefault();if(b.hasAttribute('data-bnx-amend-upload'))return window.G4?.uploadReturns?.();const g=window.GST,A=window.bnxG9Draft?.('gst');if(!g?.client||!A)return;const a=g.annual?.[fy(g.period)]||{},csv=csvRows(A,g,a).map(r=>r.map(v=>{let x=String(v??'');if(/^[=+@-]/.test(x)&&!Number.isFinite(Number(x)))x="'"+x;return '"'+x.replace(/"/g,'""')+'"';}).join(',')).join('\r\n'),url=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'})),l=document.createElement('a');l.href=url;l.download='GSTR9_Amendment_'+g.client.gstin+'_FY'+fy(g.period)+'.csv';l.click();setTimeout(()=>URL.revokeObjectURL(url),1000);},true);
+})();
+</script>
 </body>
 <style id="bnx-engine-progress-v1">
 html#bnx-workspace body dialog.bnxf-correction{margin:auto!important;inset:0!important;width:min(1100px,94vw)!important;max-height:88dvh!important;}
@@ -24028,3 +24106,17 @@ window.BNXAnnualSourceCheck={inspect,open,periodStatus,returnSchedule,evidenceIn
 try{window.BNXHomeDashboard?.render?.()}catch(e){console.warn('Dashboard source status',e);}
 })();
 </script>
+
+<style id="bnx-peach-body-final-v9">
+html#bnx-workspace[data-bnx-theme] body :is(#pg-gstr9,#pg-gstr9c){--ae-key:#fbe7d9;--ae-soft:#fdf1e8;--ae-line:#d9c7ba}
+html#bnx-workspace[data-bnx-theme] body #pg-gstr9 #bnxG9D .annual-single-form .wrap table:is(.bnx-annual-reading-table,.bnx-annual-form) tbody tr:not(.grp):not(.tot):not(.total-row):not(.annual-key-row):not(.mismatch)>td:not(.annual-row-code):not(.bad):not(.ok):not(.bnx-diff-nonzero):not(.bnx-diff-zero):not(.bnx-diff-col):not(.g9-state):not([style]),
+html#bnx-workspace[data-bnx-theme] body #pg-gstr9c .u9c-shell table.u9c-form tbody tr:not(.total-row):not(.annual-key-row):not(.u9c-total):not(.mismatch)>td:not(.annual-row-code):not(:has(.u9c-diff-amount,.u9c-match-amount,.u9c-suggested,.u9c-field.candidate)){background:#fff!important;border-color:#d6c9bf!important}
+html#bnx-workspace[data-bnx-theme] body #pg-gstr9 #bnxG9D .annual-single-form .wrap table:is(.bnx-annual-reading-table,.bnx-annual-form) tbody tr:is(.grp,.tot,.total-row,.annual-key-row)>td:not(.annual-row-code):not(.bad):not(.ok):not(.bnx-diff-nonzero):not(.bnx-diff-zero),
+html#bnx-workspace[data-bnx-theme] body #pg-gstr9 #bnxG9D .annual-single-form table.bnx-form6-grouped tbody tr:is(.grp,.tot,.total-row,.annual-key-row,.bnx-six-group-heading)>td:not(.annual-row-code):not(.bad):not(.ok),
+html#bnx-workspace[data-bnx-theme] body #pg-gstr9c .u9c-shell table.u9c-form tbody tr:is(.annual-key-row,.total-row,.u9c-total)>td:not(.annual-row-code):not(:has(.u9c-diff-amount,.u9c-match-amount,.u9c-suggested,.u9c-field.candidate)){background:#fbe7d9!important;color:#18364d!important;border-color:#d9c7ba!important;font-weight:650!important}
+html#bnx-workspace[data-bnx-theme] body #pg-gstr9 #bnxG9D .annual-single-form .wrap table:is(.bnx-annual-reading-table,.bnx-annual-form) tbody tr:is(.tot,.total-row,.annual-key-row)>td.annual-row-code,html#bnx-workspace[data-bnx-theme] body #pg-gstr9c .u9c-shell table.u9c-form tbody tr.total-row>td.annual-row-code{background:#173b5c!important;color:#fff!important}
+html#bnx-workspace[data-bnx-theme] body #pg-gstr9 #bnxG9D .annual-single-form .wrap table:is(.bnx-annual-reading-table,.bnx-annual-form) tbody tr:not(.tot):not(.grp):not(.total-row)>td:has(.bnx45-na,.bnx-rest-na),
+html#bnx-workspace[data-bnx-theme] body #pg-gstr9c .u9c-shell table.u9c-form tbody td:has(.bnx-rest-na){background:#e5e5e5!important;color:#475569!important}
+html#bnx-workspace[data-bnx-theme] body :is(#pg-gstr1,#pg-gstr3b,#pg-gstr2b) .wrap table tbody tr:is(.tot,.total,.total-row,.subtotal,.grp,.section,.group,.group-row)>:is(td,th):not(.bad):not(.ok):not(.mismatch){background:#fbe7d9!important;color:#18364d!important;border-color:#d9c7ba!important}
+html#bnx-workspace[data-bnx-theme] body :is(#pg-gstr1,#pg-gstr3b,#pg-gstr2b) .wrap table tbody td:has(.bnx45-na,.bnx-rest-na){background:#e5e5e5!important;color:#475569!important}
+</style>
