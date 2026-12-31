@@ -15,6 +15,7 @@ async function call(action, data) {
   if (!j.ok) throw Error(j.error);
   return j.data;
 }
+window.behCall = call;
 const b64 = blob => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1]); r.onerror = no; r.readAsDataURL(blob); });
 async function pack(input) {
   const list = [...input.files];
@@ -158,11 +159,11 @@ views.ranking = () => {
 // Quick buttons sit above the page, so other home cards cannot push them down.
 const hub = document.createElement('div');
 hub.className = 'beh-hub';
-hub.innerHTML = [['ranking', '🏆', 'My rank'], ['doubts', '❓', 'Ask a doubt'], ['photoform', '📝', 'Admission'], ['desk', '👨‍🏫', 'Teacher desk']].map(([h, i, l]) => `<a href="#${h}"><span>${i}</span>${l}</a>`).join('');
+hub.innerHTML = [['live', '🔴', 'Live class'], ['ranking', '🏆', 'My rank'], ['doubts', '❓', 'Ask a doubt'], ['photoform', '📝', 'Admission'], ['desk', '👨‍🏫', 'Teacher desk']].map(([h, i, l]) => `<a href="#${h}"><span>${i}</span>${l}</a>`).join('');
 document.querySelector('header').after(hub);
 const showHub = () => hub.style.display = section() === 'home' ? 'grid' : 'none';
 addEventListener('hashchange', showHub);
-document.head.insertAdjacentHTML('beforeend', `<style>.card{border-radius:16px;box-shadow:0 4px 14px #13234a14}input,textarea,select{border-radius:10px}input:focus,textarea:focus,select:focus{outline:2px solid #1558c5;outline-offset:1px}.beh-hub{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;max-width:1000px;margin:12px auto 0;padding:0 14px}.beh-hub a{background:linear-gradient(135deg,#1558c5,#0d3b8c);color:#fff!important;border-radius:16px;padding:10px 4px;text-align:center;text-decoration:none;font-weight:700;font-size:12px}.beh-hub span{display:block;font-size:24px}html body #app .card>button:not(.sec){background:#1558c5!important;color:#fff!important;width:100%;font-weight:700}</style>`);
+document.head.insertAdjacentHTML('beforeend', `<style>.card{border-radius:16px;box-shadow:0 4px 14px #13234a14}input,textarea,select{border-radius:10px}input:focus,textarea:focus,select:focus{outline:2px solid #1558c5;outline-offset:1px}.beh-hub{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;max-width:1000px;margin:12px auto 0;padding:0 14px}.beh-hub a{background:linear-gradient(135deg,#1558c5,#0d3b8c);color:#fff!important;border-radius:16px;padding:10px 4px;text-align:center;text-decoration:none;font-weight:700;font-size:12px}.beh-hub span{display:block;font-size:24px}html body #app .card>button:not(.sec){background:#1558c5!important;color:#fff!important;width:100%;font-weight:700}</style>`);
 // Study engagement: opens and active time per section or material, for joined students.
 let act = load('beh-act') || {}, lastUse = Date.now(), tracking = false;
 const section = () => (location.hash.slice(1) || 'home').slice(0, 100);

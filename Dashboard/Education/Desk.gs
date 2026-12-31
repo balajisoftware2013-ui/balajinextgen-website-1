@@ -70,7 +70,7 @@ function doPost(e) {
   let out;
   try {
     const q = JSON.parse(e.postData.contents);
-    const fn = { submit: deskSubmit_, mine: deskMine_, list: deskList_, answer: deskAnswer_, file: deskFile_, score: deskScore_, rank: deskRank_, track: deskTrack_, report: deskReport_ }[q.action];
+    const fn = { submit: deskSubmit_, mine: deskMine_, list: deskList_, answer: deskAnswer_, file: deskFile_, score: deskScore_, rank: deskRank_, track: deskTrack_, report: deskReport_, liveGet: liveGet_, liveSet: liveSet_, chatSend: chatSend_, chatRemove: chatRemove_, contentGet: contentGet_, contentSave: contentSave_, contentRemove: contentRemove_ }[q.action];
     if (!fn) throw new Error('Unknown action');
     out = { ok: true, data: fn(q) };
   } catch (err) { out = { ok: false, error: String(err.message || err) }; }
