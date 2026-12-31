@@ -1,5 +1,5 @@
-const CACHE='balaji-education-v85';
-const FILES=['index.html','calculators.html','manifest.webmanifest','manifest.json','icon-192.png','icon-512.png','balaji-education-hub-logo.webp','knowledge.json','career-content.json','resources/library.json'];
+const CACHE='balaji-education-v95';
+const FILES=['index.html','doubts.js','live.js','qr.js','calculators.html','manifest.webmanifest','manifest.json','icon-192.png','icon-512.png','balaji-education-hub-logo.webp','knowledge.json','career-content.json','resources/library.json'];
 const url=p=>new URL(p,self.registration.scope).href;
 self.addEventListener('install',e=>e.waitUntil((async()=>{const c=await caches.open(CACHE);for(const p of FILES){try{const r=await fetch(url(p),{cache:'reload'});if(!r.ok)throw Error(p);if(p==='index.html'&&!(await r.clone().text()).includes('Balaji Education Hub'))throw Error('Invalid dashboard');await c.put(url(p),r);}catch(err){if(p==='index.html')throw err;}}await self.skipWaiting();})()));
 self.addEventListener('activate',e=>e.waitUntil((async()=>{for(const k of await caches.keys())if(k.startsWith('balaji-education-')&&k!==CACHE)await caches.delete(k);await self.clients.claim();})()));
