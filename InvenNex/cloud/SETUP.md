@@ -29,20 +29,20 @@ Save all securely in a password manager. Do not post secrets in chat, Sheet, fro
 From the extracted application's root:
 ```powershell
 cd cloud
-npx wrangler login
-npx wrangler d1 create stockmitra-db
+npx.cmd wrangler login
+npx.cmd wrangler d1 info invennex-db
 ```
-Copy the displayed database ID into `database_id` in wrangler.toml, leaving binding DB unchanged.
+The existing database UUID is preconfigured. Verify it matches your account before proceeding.
 ```powershell
-npx wrangler d1 execute stockmitra-db --remote --file=schema.sql
-npx wrangler deploy
-npx wrangler secret put STORAGE_TOKEN
-npx wrangler secret put GOOGLE_BRIDGE_URL
-npx wrangler secret put GOOGLE_BRIDGE_SECRET
-npx wrangler secret put BACKUP_KEY_HEX
-npx wrangler deploy
+npx.cmd wrangler d1 execute invennex-db --remote --file=schema.sql
+npx.cmd wrangler deploy
+npx.cmd wrangler secret put STORAGE_TOKEN
+npx.cmd wrangler secret put GOOGLE_BRIDGE_URL
+npx.cmd wrangler secret put GOOGLE_BRIDGE_SECRET
+npx.cmd wrangler secret put BACKUP_KEY_HEX
+npx.cmd wrangler deploy
 ```
-Paste the corresponding values at each Wrangler secret prompt; never paste the secrets into source files. Capture the Worker origin from deploy (e.g. https://stockmitra-storage.YOUR-SUBDOMAIN.workers.dev). It is a storage API, not the app's UI page. Keep cron triggers enabled. D1 config and SQL can also be managed in the Cloudflare dashboard; avoid applying to an existing unrelated DB.
+Paste the corresponding values at each Wrangler secret prompt; never paste the secrets into source files. Capture the Worker origin from deploy (e.g. https://invennex-storage.YOUR-SUBDOMAIN.workers.dev). It is a storage API, not the app's UI page. Keep cron triggers enabled. D1 config and SQL can also be managed in the Cloudflare dashboard; avoid applying to an existing unrelated DB.
 
 ## 5. Start the application
 Return to app root. For an empty D1 database, use PowerShell in the extracted folder:
