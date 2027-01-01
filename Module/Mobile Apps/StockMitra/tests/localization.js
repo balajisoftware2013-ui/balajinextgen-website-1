@@ -1,0 +1,10 @@
+'use strict';
+const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
+const c=vm.createContext({});vm.runInContext(fs.readFileSync(path.join(__dirname,'../public/i18n.js'),'utf8'),c);
+const t=(s,l)=>vm.runInContext('translateText('+JSON.stringify(s)+','+JSON.stringify(l)+')',c);
+assert.equal(t('Home','en'),'Home');assert.equal(t('Home','bn'),'হোম');assert.equal(t('Home','hi'),'होम');
+assert.equal(t('Return overdue · 16 min','bn'),'ফেরার সময় পেরিয়েছে · 16 মিনিট');
+assert.equal(t('Page 2 / 3','hi'),'पृष्ठ 2 / 3');
+assert.equal(t('INV-1245 / Original name','bn'),'INV-1245 / Original name');
+assert.ok(vm.runInContext('TRANSLATIONS.size',c)>500);
+console.log('PASS: English/Bengali/Hindi translation keys, dynamic ETA and pagination, canonical fallback. '+vm.runInContext('TRANSLATIONS.size',c)+' offline UI phrases.');
