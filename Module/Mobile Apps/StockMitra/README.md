@@ -86,3 +86,10 @@ Generated 2027-01-01 · StockMitra 2.4
 
 ## Cloud storage pilot
 See cloud/SETUP.md for the D1, Worker, private Drive and reporting Sheets setup. Local demo is unchanged.
+
+## Android browser installation (V2.5.1)
+The sign-in screen and Settings have the three-language Install StockMitra control. On a supported Android browser, a secure HTTPS app origin can offer browser installation via the captured install prompt. If no prompt is offered, use the browser's Install app / Add to Home screen menu. A standalone install hides the install action and shows status. The service worker does not cache account information, API responses, photos, or other private data; a connection remains required for work. The app must be served by the StockMitra Node host, not directly from a static Netlify directory. Localhost is for desktop testing, not a mobile public URL.
+
+For the Balaji NextGen website, replace the website-root mobile-apps.html with the separate updated HTML. Its StockMitra install panel shows "Cloud setup in progress" until configured. After HTTPS app deployment and testing, edit only the public meta tag named stockmitra-app-url in that HTML to the app origin. Optionally configure stockmitra-android-apk or stockmitra-google-play to actual verified HTTPS release URLs. Do not use the storage Worker URL. No signed APK or Play Store release is included; Android browser installation is a PWA install, not a native APK.
+
+Keep the full Node project and private configuration outside the published Netlify website directory. Never put D1, Cloudflare, encryption, Google Bridge or administrator secrets in public HTML or a published project.
