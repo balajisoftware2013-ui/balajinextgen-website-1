@@ -102,3 +102,14 @@ ledger records. After the next data change, run report sync and check Stock,
 Storage Locations and Stock Movements tabs. Do not rerun Google setup. Stock
 and movements continue to be committed to D1; report sync remains a private
 one-way reporting mirror, not a Google Sheet editing interface.
+
+## V2.9 upgrade — Business OS connector
+Stop Node and take your usual secure backup. Keep the original app secrets,
+D1 binding and Google folder IDs. Deploy the updated worker.mjs to the
+existing Worker; it adds two optional reporting columns to the Stock tab.
+No D1 SQL reset is needed. The client record contains only a connection-key
+hash and link metadata; stock rows use stable source item IDs. Use the same
+existing Google Code.gs from V2.8 (redeploy the supplied one if upgrading
+from an earlier version). Start V2.9 and pair the correct client using the
+owner/admin Inventory → Business OS sync tool. The Business OS HTML must
+use the Node APP HTTPS address, never your private D1 Worker URL.

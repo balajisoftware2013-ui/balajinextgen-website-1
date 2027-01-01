@@ -81,7 +81,13 @@ try{
    await call('action',{action:'item',client,name:'Test item',sku:'CLOUD-001',storageId:loc,location:'Main',qty:20,cost:10,price:15,unit:'Nos'},owner);
    let source=(await call('state',undefined,owner)).j.stocks[0];
    await call('action',{action:'stockTransfer',id:source.id,to:dest,quantity:5,reason:'Private remark'},owner);
+   const link=(await call('action',{action:'businessOsLink',client,companyId:'CL-CLOUD-001',origin:'https://business.example',enabled:true},owner)).j.result;
+   const integration=async data=>{const r=await original(base+'/api/integrations/business-os',{method:'POST',headers:{Origin:'https://business.example',Authorization:'Bearer '+link.token,'Content-Type':'application/json'},body:JSON.stringify(data)});assert.equal(r.status,200);assert.equal(r.headers.get('access-control-allow-origin'),'https://business.example');return r.json()};
+   const synced=await integration({action:'sync',companyId:'CL-CLOUD-001',complete:true,items:[{id:'I001',sku:'CLOUD-BO',name:'Business OS synced',qty:9,cost:5,price:6,unit:'Nos'}]});
+   assert.equal(synced.result.inserted,1);assert(!JSON.stringify((await call('state',undefined,admin)).j).includes(link.token));
    await c.load();await c.sync();let report=reports.at(-1);
+   assert(report.find(t=>t.name==='Stock').rows.some(row=>row.includes('CLOUD-BO')&&row.includes('Business OS')));
+   assert(!JSON.stringify(report).includes(link.token));
    assert(report.find(t=>t.name==='Storage Locations').rows.some(row=>row.includes(loc)));
    assert(report.find(t=>t.name==='Stock').rows.some(row=>row.includes('CLOUD-001')&&row.includes('B1')));
    assert(report.find(t=>t.name==='Stock Movements').rows.some(row=>row.includes('Transfer')&&row.includes(5)));
@@ -89,7 +95,7 @@ try{
    await stop();await start();
    owner=(await call('login',{email:'owner@example.test',password:'Testing-Owner-2027'})).cookie;
    let saved=(await call('state',undefined,owner)).j;
-   assert.equal(saved.clients[0].storageLocations.length,2);assert.equal(saved.stocks.reduce((n,x)=>n+x.qty,0),20);assert.equal(saved.stocks.find(x=>x.storage.id===dest).qty,5);
+   assert.equal(saved.clients[0].storageLocations.length,2);assert.equal(saved.stocks.filter(x=>x.source==='Internal').reduce((n,x)=>n+x.qty,0),20);assert.equal(saved.stocks.find(x=>x.storage?.id===dest).qty,5);assert.equal(saved.stocks.find(x=>x.sku==='CLOUD-BO').qty,9);assert.equal((await integration({action:'verify',companyId:'CL-CLOUD-001'})).clientId,client);
    staff=(await call('login',{email:'staff@example.test',password:'Testing-Staff-2027'})).cookie;
    assert.equal((await call('state',undefined,staff)).j.me.profile.photo,profile.photo);
    r=await original(base+'/media/'+profile.photo,{headers:{cookie:staff}});assert.equal(r.status,200);

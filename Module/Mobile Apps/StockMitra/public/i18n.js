@@ -787,3 +787,23 @@ Opening|প্রারম্ভিক|प्रारंभिक
 Adjustment|সমন্বয়|समायोजन
 Location assignment|লোকেশন বরাদ্দ|स्थान आवंटन
 Warehouse / shop is required|গুদাম / দোকান আবশ্যক|गोदाम / दुकान आवश्यक है`.split('\n')){const [en,bn,hi]=row.split('|');TRANSLATIONS.set(en,{bn,hi});}
+
+for(const row of `Business OS sync|বিজনেস OS সিঙ্ক|बिज़नेस OS सिंक
+Business OS client ID|বিজনেস OS ক্লায়েন্ট আইডি|बिज़नेस OS क्लाइंट आईडी
+Business OS website origin|বিজনেস OS ওয়েবসাইট অরিজিন|बिज़नेस OS वेबसाइट ओरिजिन
+Connected|সংযুক্ত|कनेक्टेड
+Disabled / expired|বন্ধ / মেয়াদ শেষ|बंद / समाप्त
+Synced stock lines|সিঙ্ক হওয়া স্টক লাইন|सिंक हुई स्टॉक लाइनें
+Missing from latest sync|শেষ সিঙ্কে অনুপস্থিত|नवीनतम सिंक में अनुपस्थित
+Generate connection key|সংযোগ কী তৈরি করুন|कनेक्शन की बनाएं
+Disable connection|সংযোগ বন্ধ করুন|कनेक्शन बंद करें
+Copy the client ID and website origin from Business OS. A new connection key replaces the old key and expires after 30 days.|বিজনেস OS থেকে ক্লায়েন্ট আইডি ও ওয়েবসাইট অরিজিন কপি করুন। নতুন কী পুরনো কী বদলে দেবে এবং ৩০ দিনে মেয়াদ শেষ হবে।|बिज़नेस OS से क्लाइंट आईडी और वेबसाइट ओरिजिन कॉपी करें। नई की पुरानी की बदल देगी और 30 दिन में समाप्त होगी।
+StockMitra connection key|স্টকমিত্র সংযোগ কী|स्टॉकमित्र कनेक्शन की
+StockMitra app URL|স্টকমিত্র অ্যাপ URL|स्टॉकमित्र ऐप URL
+Connection key|সংযোগ কী|कनेक्शन की
+Copy key|কী কপি করুন|की कॉपी करें
+Copy this key now. It will not be shown again. Enter it only in your own Business OS app.|এখনই কী কপি করুন। এটি পুনরায় দেখানো হবে না। শুধু নিজের বিজনেস OS অ্যাপে দিন।|अभी यह की कॉपी करें। दोबारा नहीं दिखाई जाएगी। इसे केवल अपने बिज़नेस OS ऐप में डालें।
+Disable this connection? Existing stock remains unchanged.|সংযোগ বন্ধ করবেন? বিদ্যমান স্টক অপরিবর্তিত থাকবে।|कनेक्शन बंद करें? मौजूदा स्टॉक नहीं बदलेगा।
+Missing from latest sync — last balance retained|শেষ সিঙ্কে অনুপস্থিত — আগের ব্যালেন্স রাখা হয়েছে|नवीनतम सिंक में अनुपस्थित — पिछला बैलेंस रखा गया
+Some Business OS items are missing from the latest snapshot. Their last balance is retained.|কিছু বিজনেস OS পণ্য শেষ সিঙ্কে নেই। তাদের আগের ব্যালেন্স রাখা হয়েছে।|कुछ बिज़नेस OS आइटम नवीनतम स्नैपशॉट में नहीं हैं। उनका पिछला बैलेंस रखा गया है।
+Business OS book stock|বিজনেস OS বুক স্টক|बिज़नेस OS बुक स्टॉक`.split('\n')){const [en,bn,hi]=row.split('|');TRANSLATIONS.set(en,{bn,hi});}

@@ -241,3 +241,104 @@ snapshots, role UI render smoke and restart persistence. Actual live
 Cloudflare/Google setup, physical mobile device and full browser visual
 rendering are not verified here. The installed browser executable was
 unavailable in the test environment.
+
+## V2.9 — Business OS direct stock sync + Escape
+
+This release adds a one-way inventory connector to the **companion updated
+balaji-business-os.html** and StockMitra. Do not connect either app to the
+Cloudflare storage Worker URL: the connector must target the StockMitra
+Node application's own HTTPS origin.
+
+### Link the same client (one-time per key)
+1. Open Business OS with the correct owner account. Inventory Center contains
+   **StockMitra stock sync**. Select **Yes**. Copy the displayed Business OS
+   client ID and exact website origin (not the Google spreadsheet ID).
+2. In StockMitra Owner or Super Admin, choose the matching client in Inventory
+   → Business OS sync. Enter the Business OS client ID and website origin.
+   Generate the connection key. Copy the displayed StockMitra app URL and the
+   key. Only owner/admin can receive this key. Keep it private; it can be used
+   to update this client's external stock. It is valid for 30 days and can be
+   replaced or disabled. Generating a replacement revokes the old key.
+3. Return to Business OS, paste the app URL and connection key. Click Verify
+   connection to see the target client. Click **Sync stock now**. If verifying
+   for the first time via Sync, confirm the displayed target. Subsequent Sync
+   clicks update the same Business OS item IDs without duplicates.
+4. For real accounts the source must have its own working Google cloud
+   connection. Business OS first waits for confirmed pending source saves
+   then reads the current source database and sends the complete item master
+   with current stock (including zero and negative balances), unit, item
+   name, stable item ID, SKU/barcode, weighted-average stock cost and selling
+   price. It does not send contacts, account balances, tax filings, passwords,
+   or other documents. Existing source databases are not rewritten by the
+   connector. It does not send a filtered stock list or historical-period
+   stock. The destination returns inserted, updated and missing row counts.
+5. In StockMitra Inventory filter the Business OS rows; assign a registered
+   rack/bin address via Edit (one physical reference for each source row).
+   Re-sync retains this physical assignment and uploaded item photos. The
+   Business OS book quantities, source location, SKU and cost remain read-only
+   in StockMitra. No reverse sync or automatic write-back to Business OS.
+   Stock verification continues to use blind immutable check-in snapshots.
+6. An item missing from a later source snapshot retains its last balance
+   and is highlighted as missing. Reconcile it in the source before the next
+   stock audit. Empty snapshots, duplicate IDs/SKUs, and conflicts with
+   overlapping pre-existing other-source stock are rejected rather than
+   deleting, mixing or double-counting stock. No automatic cross-source
+   migration of existing manual/Tally rows is attempted.
+7. The Yes/No preference and URL are saved locally per Business OS client.
+   The secret is NOT saved in browser storage, Business OS DB or Sheets.
+   Paste the key again after reload/logout. Disable the link in StockMitra
+   to revoke it; selecting No in Business OS clears the current key from the
+   form but does not revoke a still-valid server key.
+
+### Security and hosting
+- Exact-origin CORS and a 256-bit random bearer key scoped to one StockMitra
+  client and its bound Business OS client ID. Only a SHA-256 hash is stored
+  in StockMitra, and the hash is removed from app-state responses, reports
+  and audit results. No shared StockMitra admin password or storage Worker
+  secret is used by Business OS. A blocked client owner cannot use the key.
+- Real use: HTTPS source and HTTPS destination. HTTP is only supported for
+  localhost development; `file://` is not authorized. Existing local
+  Business OS users can serve the local file from a localhost HTTP server
+  and set that exact origin in the link. For a local synthetic demo, run
+  StockMitra demo and use Business OS demo mode; never connect a demo source
+  to a real destination. Source and StockMitra must both be reachable from
+  the browser. Public browser Private Network Access restrictions may block
+  an HTTPS website calling a localhost destination; use a proper HTTPS
+  StockMitra app host for real cross-site sync.
+- The attached Business OS retains its existing auth/cloud workflow (including
+  its pre-existing client-side Super Admin mechanism); this integration is
+  independent and does not redesign Business OS security. Review that
+  existing design before public production deployment.
+- Escape closes an open StockMitra dialog/camera first. A second Escape on
+  any role's non-Home page returns to Home. Escape does not logout or save
+  an unfinished form. The mobile Home menu remains available.
+- Existing D1/Sheet limits still apply; up to 5,000 item rows per snapshot
+  and the existing ~5,000 total pilot record cap. A large sync can fail if
+  it exceeds the destination database limits. Do not divide one full snapshot
+  into partial snapshots. Actual live deployments and cross-site browser
+  support require account-specific verification. No native APK is included.
+
+### Upgrade
+Retain original D1, original private Google folders and media encryption
+keys. Stop existing StockMitra Node host. Redeploy updated worker.mjs
+against the same D1 binding and existing Google bridge (when upgrading from
+before V2.8, also redeploy Code.gs to the existing Apps Script deployment).
+Start the V2.9 Node app and replace the website's balaji-business-os.html
+with the companion file. No schema reset, no new database, no website
+catalog changes required.
+
+### V2.9 tests
+```sh
+npm test
+npm run test:business-os
+npm run test:business-os-connector
+npm run test:locations
+npm run test:cloud
+npm run test:referrals
+npm run test:video
+```
+The connector test reads the companion HTML under ../BusinessOS/ as shipped
+in the complete package. Node/VM UI checks and local app HTTP integration
+with synthetic data passed. Real Cloudflare/Apps Script and actual browser
+or Android endpoint deployment were not tested. Simulated cloud tests
+include D1 persistence and sanitized Sheets sync of linked Business OS rows.
