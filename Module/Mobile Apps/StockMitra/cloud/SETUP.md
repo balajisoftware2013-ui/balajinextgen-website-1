@@ -84,3 +84,21 @@ The export verifies the AES-GCM authentication tag and never overwrites existing
 
 ## 8. Limits and rollout
 Existing local workflow regression tests and mocked D1/Google integration tests included. Actual Cloudflare account, Apps Script deployment, quotas, camera devices, network conditions and production security have not been validated. Test only with synthetic data until account-specific privacy/security review. Pilot limit 5,000 total records and ~7 MB aggregate database payload; a single large record/commit can be rejected earlier. Large stock imports and long-term audit growth require a normalized, paginated, production storage redesign. One Node instance only; serialized cloud requests may slow during image uploads. If D1/Drive save status is uncertain, server stops accepting operations until restart/reload; failed commits may leave encrypted unreferenced Drive files requiring admin reconciliation. Reporting/backup may fail independently of committed app records; health shows last successful revision. Google and Cloudflare usage is subject to plan limits and possible charges. No paid service is required to run a small qualifying pilot, but no unlimited free service guarantee. Keep backups, retention and explicit document consent. No full Aadhaar images or unredacted bank proofs. Users see masked information only. Keep Google sign-in as next step after verified storage (Google Cloud OAuth consent screen, web client with exact origin, ID token verification and linking to existing verified account; never grant admin based solely on email or allow unverified staff).
+
+## V2.7 upgrade note
+Do not create a second database or Google folder for an existing deployment.
+Stop the current Node host; redeploy updated Code.gs to the existing bridge,
+then deploy the updated worker.mjs against the original D1 binding and secrets.
+Start V2.7 only after the Worker knows the referrals collection. The schema
+stays compatible; no reset. See the README for the recruitment/reward policy.
+
+## V2.8 upgrade — warehouse / rack directory
+Back up and stop current app. Redeploy Code.gs (same existing Google bridge
+project and folder IDs); then redeploy worker.mjs (same D1 binding/secrets).
+Start V2.8 with the same encryption key and configuration. There is no SQL
+migration or reset required: client records contain the location directory,
+stock and job snapshots carry stable location metadata, and moves are existing
+ledger records. After the next data change, run report sync and check Stock,
+Storage Locations and Stock Movements tabs. Do not rerun Google setup. Stock
+and movements continue to be committed to D1; report sync remains a private
+one-way reporting mirror, not a Google Sheet editing interface.

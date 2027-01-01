@@ -2,7 +2,67 @@
 // Offline interface localization. English keys remain the canonical application data.
 const LANGUAGES={en:{label:'English',locale:'en-IN'},bn:{label:'বাংলা',locale:'bn-IN'},hi:{label:'हिन्दी',locale:'hi-IN'}};
 const TRANSLATIONS=new Map();
-const TRANSLATION_ROWS=`Home|হোম|होम
+const TRANSLATION_ROWS=`Referrals|রেফারেল|रेफ़रल
+Join as a StockMitra Partner|স্টকমিত্র পার্টনার হিসেবে যোগ দিন|स्टॉकमित्र पार्टनर बनें
+Adult students and professionals can apply for part-time stock counting. Work is assigned after verification.|প্রাপ্তবয়স্ক শিক্ষার্থী ও পেশাজীবীরা পার্ট-টাইম স্টক গণনার জন্য আবেদন করতে পারেন। যাচাইয়ের পরে কাজ বরাদ্দ হয়।|वयस्क छात्र और पेशेवर पार्ट-टाइम स्टॉक गिनती के लिए आवेदन कर सकते हैं। सत्यापन के बाद काम आवंटित होता है।
+Applicant category|আবেদনকারীর ধরন|आवेदक श्रेणी
+Select category|ধরন বেছে নিন|श्रेणी चुनें
+Student|শিক্ষার্থী|छात्र
+Professional|পেশাজীবী|पेशेवर
+Other|অন্যান্য|अन्य
+Preferred work type|পছন্দের কাজের ধরন|पसंदीदा कार्य प्रकार
+Part-time|পার্ট-টাইম|पार्ट-टाइम
+Full-time|ফুল-টাইম|फुल-टाइम
+Flexible|নমনীয় সময়|लचीला समय
+Available days / hours (optional)|উপলব্ধ দিন / সময় (ঐচ্ছিক)|उपलब्ध दिन / घंटे (वैकल्पिक)
+Referral code (optional)|রেফারেল কোড (ঐচ্ছিক)|रेफ़रल कोड (वैकल्पिक)
+I confirm I am at least 18 years old.|আমি নিশ্চিত করছি যে আমার বয়স অন্তত ১৮ বছর।|मैं पुष्टि करता/करती हूँ कि मेरी आयु कम से कम 18 वर्ष है।
+₹300 referral reward is conditional on verified work over 30 days and admin approval. No joining fee or guaranteed work.|৩০ দিনের যাচাইকৃত কাজ ও অ্যাডমিনের অনুমোদন সাপেক্ষে ₹৩০০ রেফারেল পুরস্কার। যোগদান ফি বা নিশ্চিত কাজ নেই।|₹300 रेफ़रल पुरस्कार 30 दिन के सत्यापित कार्य और एडमिन अनुमोदन पर निर्भर है। कोई जॉइनिंग शुल्क या निश्चित काम नहीं।
+Join & earn — part-time work|যোগ দিন ও উপার্জন করুন — পার্ট-টাইম কাজ|जुड़ें और कमाएँ — पार्ट-टाइम काम
+Invite & earn ₹300|আমন্ত্রণ জানান ও ₹৩০০ উপার্জন করুন|आमंत्रित करें और ₹300 कमाएँ
+Review referrals|রেফারেল পর্যালোচনা|रेफ़रल की समीक्षा
+Work preferences|কাজের পছন্দ|कार्य प्राथमिकता
+Edit preferences|পছন্দ পরিবর্তন|प्राथमिकता बदलें
+Referral earnings|রেফারেল আয়|रेफ़रल कमाई
+Referral rewards|রেফারেল পুরস্কার|रेफ़रल पुरस्कार
+Review eligible referral rewards and prevent duplicate credits.|যোগ্য রেফারেল পুরস্কার যাচাই করুন ও দ্বৈত ক্রেডিট আটকান।|पात्र रेफ़रल पुरस्कार जाँचें और दोहरी क्रेडिट रोकें।
+Total referrals|মোট রেফারেল|कुल रेफ़रल
+Ready for review|পর্যালোচনার জন্য প্রস্তুত|समीक्षा के लिए तैयार
+Referral policy|রেফারেল নীতি|रेफ़रल नीति
+Referral review|রেফারেল পর্যালোচনা|रेफ़रल समीक्षा
+Referrer|আমন্ত্রণকারী|आमंत्रणकर्ता
+Referred partner|আমন্ত্রিত পার্টনার|आमंत्रित पार्टनर
+Paid visits|পরিশোধিত ভিজিট|भुगतान किए गए विज़िट
+Work span|কাজের সময়কাল|कार्य अवधि
+Approve ₹300|₹৩০০ অনুমোদন করুন|₹300 अनुमोदित करें
+Review referral reward|রেফারেল পুরস্কার পর্যালোচনা|रेफ़रल पुरस्कार की समीक्षा
+Review remarks|পর্যালোচনার মন্তব্য|समीक्षा टिप्पणी
+Your referral code|আপনার রেফারেল কোড|आपका रेफ़रल कोड
+Copy referral link|রেফারেল লিংক কপি করুন|रेफ़रल लिंक कॉपी करें
+Share invitation|আমন্ত্রণ শেয়ার করুন|आमंत्रण साझा करें
+Referral link copied|রেফারেল লিংক কপি হয়েছে|रेफ़रल लिंक कॉपी हो गया
+Your referral code becomes available after manager and fleet coach verification.|ম্যানেজার ও ফ্লিট কোচের যাচাইয়ের পরে রেফারেল কোড পাওয়া যাবে।|मैनेजर और फ्लीट कोच के सत्यापन के बाद रेफ़रल कोड मिलेगा।
+Refer adult students and professionals for stock counting.|স্টক গণনার জন্য প্রাপ্তবয়স্ক শিক্ষার্থী ও পেশাজীবীদের আমন্ত্রণ জানান।|स्टॉक गिनती के लिए वयस्क छात्रों और पेशेवरों को आमंत्रित करें।
+One-time ₹300 reward after the referred partner completes qualifying paid visits at least 30 days apart. Both accounts must be active and verified. Super Admin must approve.|আমন্ত্রিত পার্টনার অন্তত ৩০ দিনের ব্যবধানে যোগ্য পরিশোধিত ভিজিট সম্পন্ন করলে একবার ₹৩০০ পুরস্কার। উভয় অ্যাকাউন্ট সক্রিয় ও যাচাইকৃত হতে হবে এবং সুপার অ্যাডমিন অনুমোদন করবেন।|आमंत्रित पार्टनर के कम से कम 30 दिन के अंतर पर पात्र भुगतान किए गए विज़िट पूरे करने के बाद एक बार ₹300 पुरस्कार। दोनों खाते सक्रिय और सत्यापित हों तथा सुपर एडमिन अनुमोदन करे।
+No reward for sign-up alone. One referrer per new partner. No self-referrals, duplicate accounts or guaranteed assignments.|শুধু নিবন্ধনের জন্য পুরস্কার নেই। নতুন পার্টনারের জন্য একজন আমন্ত্রণকারী। নিজের রেফারেল, ডুপ্লিকেট অ্যাকাউন্ট বা নিশ্চিত কাজ নয়।|केवल साइन-अप पर पुरस्कार नहीं। हर नए पार्टनर के लिए एक आमंत्रणकर्ता। स्व-रेफ़रल, डुप्लिकेट खाते या निश्चित काम नहीं।
+Your referrals|আপনার রেফারেল|आपके रेफ़रल
+Partner ID|পার্টনার আইডি|पार्टनर आईडी
+Joined|যোগদানের তারিখ|शामिल हुए
+Eligible on|যোগ্যতার তারিখ|पात्रता दिनांक
+Awaiting first paid visit|প্রথম পরিশোধিত ভিজিটের অপেক্ষায়|प्रथम भुगतान किए गए विज़िट की प्रतीक्षा
+Awaiting active verified accounts|সক্রিয় যাচাইকৃত অ্যাকাউন্টের অপেক্ষায়|सक्रिय सत्यापित खातों की प्रतीक्षा
+30-day work period in progress|৩০ দিনের কাজের সময়কাল চলছে|30 दिन की कार्य अवधि जारी
+Awaiting later paid visit|পরবর্তী পরিশোধিত ভিজিটের অপেক্ষায়|बाद के भुगतान किए गए विज़िट की प्रतीक्षा
+Reward credited|পুরস্কার জমা হয়েছে|पुरस्कार क्रेडिट हुआ
+Referral rejected|রেফারেল প্রত্যাখ্যাত|रेफ़रल अस्वीकृत
+Confirm you are at least 18 years old|বয়স অন্তত ১৮ বছর নিশ্চিত করুন|कम से कम 18 वर्ष की आयु की पुष्टि करें
+Select your applicant category|আবেদনকারীর ধরন বেছে নিন|आवेदक श्रेणी चुनें
+Select a work preference|কাজের পছন্দ বেছে নিন|कार्य प्राथमिकता चुनें
+Invalid or inactive referral code|অবৈধ বা নিষ্ক্রিয় রেফারেল কোড|अमान्य या निष्क्रिय रेफ़रल कोड
+Referral is not eligible for approval|রেফারেল অনুমোদনের যোগ্য নয়|रेफ़रल अनुमोदन के योग्य नहीं
+Referral already reviewed|রেফারেল আগেই পর্যালোচনা করা হয়েছে|रेफ़रल पहले ही समीक्षित है
+Watch demo video|ডেমো ভিডিও দেখুন|डेमो वीडियो देखें
+Home|হোম|होम
 Clients|ক্লায়েন্ট|ग्राहक
 Inventory|স্টক ব্যবস্থাপনা|स्टॉक प्रबंधन
 Jobs|কাজ|कार्य
@@ -680,3 +740,50 @@ function translateText(value,language){let text=String(value??'');if(language===
  [/^● (ONLINE|OFFLINE)$/,m=>'● '+TRANSLATIONS.get(m[1])[language]]
  ];for(const [re,fn] of patterns){let m=trim.match(re);if(m)return text.replace(trim,fn(m))}return text;
 }
+
+// V2.8 storage directory and location-wise counting.
+for(const row of `Storage locations|স্টোরেজ লোকেশনসমূহ|भंडारण स्थान
+Storage location|স্টোরেজ লোকেশন|भंडारण स्थान
+Add storage location|স্টোরেজ লোকেশন যোগ করুন|भंडारण स्थान जोड़ें
+Warehouse / shop|গুদাম / দোকান|गोदाम / दुकान
+Block / zone|ব্লক / জোন|ब्लॉक / ज़ोन
+Rack|র‍্যাক|रैक
+Shelf|তাক|शेल्फ़
+Bin|বিন|बिन
+Rack / block view|র‍্যাক / ব্লক ভিউ|रैक / ब्लॉक दृश्य
+All locations|সব লোকেশন|सभी स्थान
+Search item / SKU / block / rack|পণ্য / SKU / ব্লক / র‍্যাক খুঁজুন|आइटम / SKU / ब्लॉक / रैक खोजें
+Matching stock lines|মিলে যাওয়া স্টক লাইন|मिलती स्टॉक लाइनें
+View stock|স্টক দেখুন|स्टॉक देखें
+Source location|উৎস লোকেশন|स्रोत स्थान
+Source / free-text location|উৎস / নিজস্ব লোকেশন|स्रोत / अपना स्थान
+Use existing / free-text location|বিদ্যমান / নিজস্ব লোকেশন ব্যবহার করুন|मौजूदा / अपना स्थान उपयोग करें
+Create a location once and reuse it for multiple products.|একবার লোকেশন তৈরি করে বহু পণ্যে ব্যবহার করুন।|एक बार स्थान बनाकर कई उत्पादों में उपयोग करें।
+No storage locations match your search.|আপনার অনুসন্ধানে কোনো স্টোরেজ লোকেশন নেই।|आपकी खोज में कोई भंडारण स्थान नहीं मिला।
+Movement history|স্টক চলাচলের ইতিহাস|स्टॉक आवाजाही इतिहास
+From / location|উৎস / লোকেশন|से / स्थान
+To location|গন্তব্য লোকেশন|गंतव्य स्थान
+Destination location|গন্তব্য লোকেশন|गंतव्य स्थान
+Rack transfer|র‍্যাক স্থানান্তর|रैक ट्रांसफ़र
+Transfer quantity|স্থানান্তরের পরিমাণ|ट्रांसफ़र मात्रा
+Available stock|উপলব্ধ স্টক|उपलब्ध स्टॉक
+Transfers do not change total stock.|স্থানান্তরে মোট স্টক বদলায় না।|ट्रांसफ़र से कुल स्टॉक नहीं बदलता।
+Create another storage location first|আগে অন্য স্টোরেজ লোকেশন তৈরি করুন|पहले दूसरा भंडारण स्थान बनाएं
+External book stock stays unchanged. Assign one physical location for reference; split stock in the source system.|বাইরের সফটওয়্যারের বুক স্টক অপরিবর্তিত থাকবে। রেফারেন্সের জন্য একটি লোকেশন দিন; ভাগ করতে উৎস সফটওয়্যার ব্যবহার করুন।|बाहरी सॉफ्टवेयर का बुक स्टॉक नहीं बदलेगा। संदर्भ के लिए एक स्थान दें; विभाजन स्रोत सिस्टम में करें।
+Use rack transfer to move stock to another registered location|অন্য নিবন্ধিত লোকেশনে স্টক নিতে র‍্যাক স্থানান্তর ব্যবহার করুন|दूसरे पंजीकृत स्थान पर स्टॉक ले जाने के लिए रैक ट्रांसफ़र करें
+Create a storage location from Inventory to use rack and bin tracking.|র‍্যাক ও বিন ট্র্যাক করতে ইনভেন্টরি থেকে স্টোরেজ লোকেশন তৈরি করুন।|रैक और बिन ट्रैक करने के लिए इन्वेंटरी में भंडारण स्थान बनाएं।
+Counted|গণনা সম্পন্ন|गिनती पूरी
+Count status|গণনার অবস্থা|गिनती की स्थिति
+Location progress|লোকেশনের অগ্রগতি|स्थान की प्रगति
+No matching stock lines|মিলে যাওয়া স্টক লাইন নেই|मिलती स्टॉक लाइनें नहीं मिलीं
+No exact SKU in selected location|নির্বাচিত লোকেশনে সঠিক SKU নেই|चुने स्थान में सटीक SKU नहीं मिला
+Storage location already exists|স্টোরেজ লোকেশন ইতিমধ্যে আছে|भंडारण स्थान पहले से है
+Storage location not found for this client|এই ক্লায়েন্টের স্টোরেজ লোকেশন পাওয়া যায়নি|इस ग्राहक का भंडारण स्थान नहीं मिला
+Select a different destination|অন্য গন্তব্য বেছে নিন|दूसरा गंतव्य चुनें
+Transfer|স্থানান্তর|ट्रांसफ़र
+Receipt|প্রাপ্তি|प्राप्ति
+Issue|ইস্যু|जारी
+Opening|প্রারম্ভিক|प्रारंभिक
+Adjustment|সমন্বয়|समायोजन
+Location assignment|লোকেশন বরাদ্দ|स्थान आवंटन
+Warehouse / shop is required|গুদাম / দোকান আবশ্যক|गोदाम / दुकान आवश्यक है`.split('\n')){const [en,bn,hi]=row.split('|');TRANSLATIONS.set(en,{bn,hi});}

@@ -1,4 +1,4 @@
-const collections = ['users','clients','stocks','jobs','tickets','media','withdrawals','requests','reviews','notices','audit','moves','resources','rewards','config'];
+const collections = ['users','clients','stocks','jobs','tickets','media','withdrawals','requests','reviews','notices','audit','moves','resources','rewards','referrals','config'];
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const encoder = new TextEncoder();
 const json = (x,status=200)=>Response.json(x,{status,headers:{'Cache-Control':'no-store'}});
@@ -55,10 +55,13 @@ function report(s){
   const map=(name,headers,rows)=>({name,headers,rows});
   return [
     map('Clients',['Client ID','Business','Industry','Stock source'],s.clients.map(x=>[x.id,x.name,x.industry,x.source])),
-    map('Staff',['Staff ID','Account status','Manager verified','Coach verified','Availability','Transport','Last seen'],s.users.filter(x=>x.role==='staff').map(x=>[x.id,x.status,!!x.profile?.verified,!!x.profile?.coachVerified,x.availability,x.travelMode,x.lastSeen])),
-    map('Stock',['Stock ID','Client ID','SKU','Item','Book qty','Unit','Source','Updated'],s.stocks.map(x=>[x.id,x.client,x.sku,x.name,x.qty,x.unit,x.source,x.updated])),
+    map('Staff',['Staff ID','Account status','Manager verified','Coach verified','Availability','Transport','Last seen','Applicant category','Work preference'],s.users.filter(x=>x.role==='staff').map(x=>[x.id,x.status,!!x.profile?.verified,!!x.profile?.coachVerified,x.availability,x.travelMode,x.lastSeen,x.workCategory,x.workPreference])),
+    map('Stock',['Stock ID','Client ID','SKU','Item','Book qty','Unit','Source','Updated','Source location','Physical location','Warehouse / shop','Block','Rack','Shelf','Bin'],s.stocks.map(x=>[x.id,x.client,x.sku,x.name,x.qty,x.unit,x.source,x.updated,x.location,x.storage?.label||x.location,x.storage?.area,x.storage?.block,x.storage?.rack,x.storage?.shelf,x.storage?.bin])),
+    map('Storage Locations',['Location ID','Client ID','Warehouse / shop','Block','Rack','Shelf','Bin','Physical location'],s.clients.flatMap(c=>(c.storageLocations||[]).map(l=>[l.id,c.id,l.area,l.block,l.rack,l.shelf,l.bin,l.label]))),
+    map('Stock Movements',['Movement ID','Client ID','SKU','Item','Type','Quantity','Unit','From / location','To location','Time'],(s.moves||[]).map(x=>[x.id,x.client,x.sku,x.item,x.type,x.qty,x.unit,x.from||x.location,x.to,x.time])),
     map('Visits',['Job ID','Client ID','Staff ID','Status','Date','Check-in','Check-out','Fee','Paid','Tip'],s.jobs.map(x=>[x.id,x.client,x.staff,x.status,x.date,x.checkin?.time,x.checkout?.time,x.fee,x.paid,x.tip])),
     map('Withdrawals',['Request ID','Staff ID','Amount','Status','Created'],s.withdrawals.map(x=>[x.id,x.staff,x.amount,x.status,x.created])),
+    map('Referrals',['Referral ID','Referrer ID','Referred ID','Reward INR','Status','Created','Reviewed'],(s.referrals||[]).map(x=>[x.id,x.referrer,x.referred,x.amount,x.status,x.created,x.reviewedAt])),
     map('Tickets',['Ticket ID','Client ID','Status','Created'],s.tickets.map(x=>[x.id,x.client,x.status,x.time])),
     map('Media Index',['Media ID','Type','Client ID','Job ID','Created'],s.media.map(x=>[x.id,x.kind,x.client,x.job,x.created]))
   ];

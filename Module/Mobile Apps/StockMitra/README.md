@@ -93,3 +93,151 @@ The sign-in screen and Settings have the three-language Install StockMitra contr
 For the Balaji NextGen website, replace the website-root mobile-apps.html with the separate updated HTML. Its StockMitra install panel shows "Cloud setup in progress" until configured. After HTTPS app deployment and testing, edit only the public meta tag named stockmitra-app-url in that HTML to the app origin. Optionally configure stockmitra-android-apk or stockmitra-google-play to actual verified HTTPS release URLs. Do not use the storage Worker URL. No signed APK or Play Store release is included; Android browser installation is a PWA install, not a native APK.
 
 Keep the full Node project and private configuration outside the published Netlify website directory. Never put D1, Cloudflare, encryption, Google Bridge or administrator secrets in public HTML or a published project.
+
+## All-role demo video (V2.6)
+The app includes a public, 78-second illustrated workflow guide with 11 chapters
+covering Owner, Partner, Approver, Coach and Control plus earnings and setup.
+The sign-in screen, each role's Home dashboard and each role's Resources page
+provide a Watch demo video link. Home and Resources links start at the user's
+role chapter, and preserve the interface language. The player includes
+English, Bengali and Hindi summary subtitle tracks, playback controls and
+MP4 download. No real client records or personal data appear.
+The standalone player is /stockmitra-demo.html. The public MP4 uses HTTP byte
+ranges for seeking, separate from private media access.
+
+When upgrading, stop the existing local server and keep a backup of the previous
+project, original encryption keys, administrator secrets, local data and/or
+existing D1. Replace application source code from V2.6; do not overwrite user
+data, secret values or live D1. Use the existing cloud settings and original
+key; no schema reset is needed for this video update. The full Node project
+must remain outside the publicly deployed static Netlify directory.
+Tests: npm test; npm run test:cloud; npm run test:video. Actual Android device
+installation and live hosting remain unverified.
+
+## V2.7: students, professionals, part-time work and referral rewards
+New Partner applicants (18+ declaration) choose Student, Professional or
+Other; select Part-time / Full-time / Flexible and optionally give available
+days/hours. They may enter a verified Partner's referral code during signup.
+Existing profiles remain valid and can set preferences in My Profile.
+Managers and fleet coaches see applicant preferences in Staff review.
+Verified, active Partners receive a stable invite code, share/copy link,
+and Referrals page. Other user roles cannot see referral finances.
+One ₹300 reward per new referred account; one referrer at signup. No
+referral by registration alone. No self-referral, duplicate email, or
+double credit. Review duplicate-person/fraud risk manually (masked IDs
+alone cannot establish unique real-world identity). Both Partner accounts
+must remain active and manager + coach verified when approving the reward.
+Default interpretation of "one month work": at least two owner-approved,
+fully paid visits with actual checkout timestamps at least 30 elapsed days
+apart, after registration. First eligible visit starts the clock. No
+retroactive attribution, no reward for mere waiting or unpaid visits.
+Super Admin reviews the evidence and approves or rejects with remarks.
+Approved reward increases the referring Partner's available wallet once
+and uses the existing withdrawal approval/payment-reference process.
+This is a company-funded recruitment reward, separate from the customer's
+stock count fee allocation. Confirm payout terms before real launch.
+
+## Cloud upgrade (existing D1/Google storage)
+Keep the original media and backup keys, storage token and existing D1 data.
+Stop the old Node application. Update the existing Google Apps Script project
+with cloud/google/Code.gs and redeploy the existing bridge to serve the new
+Referrals report (do NOT run setupStockMitra again). Update the existing
+Worker source and deploy with its original database ID and secrets before
+starting the new Node application. D1's generic record storage supports the
+new referrals collection; no schema reset or new database is required.
+Safe reporting adds applicant category/preference and referral IDs/status/
+amount. It excludes email, contact, proof, reviewer remarks, keys and passwords.
+Backup includes the new collection. Check health, sync and backup with
+synthetic data before production. Cloud/live account testing pending.
+Run npm test, npm run test:cloud, npm run test:video, npm run test:referrals.
+
+## V2.8 — rack, block, shelf and bin inventory
+
+**Use the existing app database and same StockMitra HTTPS/PWA setup.** This is
+an incremental app update, not a second inventory ledger.
+
+### Owner / Super Admin
+1. Open Inventory → Add storage location. Enter Warehouse / shop, then
+   optional Block / zone, Rack, Shelf and Bin. Example: Main store / Block A /
+   Rack 03 / Shelf 2 / Bin 05. Location names are unique per client
+   (case-insensitive). Create a location once; reuse it for multiple products.
+2. Choose Rack / block view to see each registered location, including empty
+   ones. Its cards show SKU-location lines and book value (not a misleading sum
+   of mixed units). Grid/Table offers per-item photo, SKU, quantities, price,
+   source and physical location. Search by SKU, name, block or rack, or select a
+   complete location from the dropdown. View stock opens that location; Add
+   product there prefills the storage location. CSV export respects the active
+   location/search selection and includes source-location and physical-address
+   columns.
+3. For internal stock, use Stock in/out with reasons, or Rack transfer. Transfer
+   a positive quantity up to the available balance to a registered destination.
+   If the SKU is already present there with the same unit and internal source,
+   the app merges it and calculates weighted-average cost; otherwise it adds
+   a destination row. The source retains its remaining quantity, including a
+   zero-balance row. No quantity is created or lost by a transfer. Quantities
+   supported for transfers: up to six decimal places. Move records are visible
+   in Movement history and can be exported. Existing internal inventory with a
+   legacy free-text location can be assigned to a registered location using
+   Edit. To move a product already assigned to a rack, use Rack transfer.
+4. Tally / external quantities and source location remain authoritative. For
+   external stock, Edit can associate **one physical location reference** with
+   the stock line. Re-sync preserves the reference using the original SKU /
+   source-location key. No external quantity/cost changes or rack transfers
+   are permitted here. For an external SKU actually distributed among several
+   racks, import distinct location-wise rows from the source; this release
+   does not apportion an aggregate Tally balance across multiple bins or write
+   back to Tally. Do not duplicate an aggregate imported balance as manual
+   stock. Import rejects an existing SKU/source-location key from a different
+   source instead of silently changing its source. CSV/JSON imports keep their
+   existing free-text location data; the exact registered path in the
+   location column can be used to match a registered location.
+5. Approval Authority can view the client inventory and locations, but cannot
+   create stocks, locations or transfers. Field Partners see only the storage
+   addresses in their assigned visit snapshot; no book quantities, costs or
+   live stock balances. Count screen groups by location, filters by location
+   and count status, shows each location's completed/total lines and restricts
+   barcode matching to the selected location. On check-in the app captures
+   immutable location/quantity snapshots; a subsequent movement will not
+   retroactively change the count baseline. Reconcile activity after check-in
+   as part of review. Count approval still never changes book stock on its own.
+6. Directory limit: 500 locations per client, 5,000 across the instance, within
+   the existing D1 pilot limits. Directory locations are stable (no deletion
+   or renaming in V2.8) to preserve movement history and visit snapshots. Free-
+   text legacy locations remain visible; registered names are user-entered
+   data, not dynamically translated. Major interface labels remain available
+   in English, Bengali and Hindi.
+
+### Upgrade from V2.7
+
+Make a secure backup, then stop the existing Node host. Keep the same
+data-local directory for local deployment, or the same D1 database binding
+and original media encryption key for cloud. Do not run demo mode over your
+actual client data. Deploy updated `cloud/google/Code.gs` into your **existing**
+Google Apps Script project/deployment (do not run setup again), then updated
+`cloud/worker.mjs` against the original D1 binding and existing secrets.
+Start the new app. No SQL schema reset, no duplicate folders or spreadsheets.
+The existing internal, private Google Sheet reporting adds physical address
+columns to Stock and two tabs (Storage Locations and Stock Movements). A new
+data revision and sync update them. Private movement remarks and user documents
+are not included in the stock movement reporting tab. Encrypted backup preserves
+full data including storage directories and ledger. 
+Use `START_STOCKMITRA_DEMO.cmd` to test in an isolated demo directory; use the
+same existing real local/cloud launcher for deployment. Existing app catalog
+and install PWA links remain compatible; the native Android APK and public
+live URL are not built/deployed by this package.
+
+### Verification
+```sh
+npm test
+npm run test:locations
+npm run test:cloud
+npm run test:referrals
+npm run test:video
+```
+Verified with Node tests and mocked Cloudflare D1/Google reporting, including
+transfer conservation, duplicate location prevention, client isolation,
+protected external balances, location assignment surviving resync, count
+snapshots, role UI render smoke and restart persistence. Actual live
+Cloudflare/Google setup, physical mobile device and full browser visual
+rendering are not verified here. The installed browser executable was
+unavailable in the test environment.
