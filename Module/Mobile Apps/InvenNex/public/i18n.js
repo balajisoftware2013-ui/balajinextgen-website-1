@@ -815,3 +815,24 @@ Manage account login mobile|অ্যাকাউন্টের লগইন �
 Set mobile|মোবাইল সেট করুন|मोबाइल सेट करें
 Scan QR|QR স্ক্যান করুন|QR स्कैन करें
 Customer QR|গ্রাহক QR|ग्राहक QR`.split('\n')){const [en,bn,hi]=row.split('|');TRANSLATIONS.set(en,{bn,hi});}
+for(const row of `Industry stock workspace|শিল্পভিত্তিক স্টক ওয়ার্কস্পেস|उद्योग आधारित स्टॉक कार्यक्षेत्र
+Choose industry|শিল্প নির্বাচন করুন|उद्योग चुनें
+Select industry|শিল্প নির্বাচন করুন|उद्योग चुनें
+Original four-item training workspace|মূল চার-পণ্যের প্রশিক্ষণ ওয়ার্কস্পেস|मूल चार-आइटम प्रशिक्षण कार्यक्षेत्र
+DEMO · SAMPLE DATA|ডেমো · নমুনা তথ্য|डेमो · नमूना डेटा
+Demo Tally sync|ডেমো Tally সিঙ্ক|डेमो Tally सिंक
+Read sample Tally stock|নমুনা Tally স্টক পড়ুন|नमूना Tally स्टॉक पढ़ें
+Demo Tally stock preview|ডেমো Tally স্টক প্রিভিউ|डेमो Tally स्टॉक पूर्वावलोकन
+Confirm demo sync|ডেমো সিঙ্ক নিশ্চিত করুন|डेमो सिंक की पुष्टि करें
+Demo industry loaded|ডেমো শিল্প লোড হয়েছে|डेमो उद्योग लोड हुआ
+Category|বিভাগ|श्रेणी
+All categories|সব বিভাগ|सभी श्रेणियाँ
+All stock|সব স্টক|सभी स्टॉक
+Low stock|কম স্টক|कम स्टॉक
+Out of stock|স্টক নেই|स्टॉक समाप्त
+Mixed sources|মিশ্র উৎস|मिश्रित स्रोत
+Uncategorised|অবিভাগীয়|अवर्गीकृत
+Open inventory|ইনভেন্টরি খুলুন|इन्वेंट्री खोलें
+Demo centre|ডেমো কেন্দ্র|डेमो केंद्र
+Select a demo industry first|প্রথমে ডেমো শিল্প নির্বাচন করুন|पहले डेमो उद्योग चुनें
+Select an industry to load its catalogue.|ক্যাটালগ লোড করতে একটি শিল্প নির্বাচন করুন।|कैटलॉग लोड करने के लिए उद्योग चुनें।`.split('\n')){const [en,bn,hi]=row.split('|');TRANSLATIONS.set(en,{bn,hi});}

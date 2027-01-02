@@ -11,7 +11,7 @@ const ctx=vm.createContext({document,localStorage:{getItem(){return null},setIte
  let send=(role)=>fetch(url+'/api/login',{method:'POST',headers:{Origin:url,'Content-Type':'application/json'},body:JSON.stringify({email:'owner@balaji.demo',password:'DemoOwner!2027',role})});
  assert.equal((await send('admin')).status,403);assert.equal((await send('owner')).status,200);assert.equal((await send('')).status,200);
  vm.runInContext(fs.readFileSync(path.join(__dirname,'../public/i18n.js'),'utf8'),ctx);
- let js=fs.readFileSync(path.join(__dirname,'../public/app.js'),'utf8').replace(/\(async\(\)=>\{try\{demo=\(await api\('info'\)\)\.demo;await refresh\(\)\}catch\{login\(\)\}\}\)\(\);\s*(?=\nfunction feePlanner)/,'');
+ let js=fs.readFileSync(path.join(__dirname,'../public/app.js'),'utf8').replace(/^\(async\(\)=>\{try\{demo=\(await api\('info'\)\)\.demo;[^\n]+$/m,'');
  vm.runInContext(js,ctx);let html=vm.runInContext("login(false);$('#root').innerHTML",ctx);
  for(let s of ['sm-wordmark','Powered by','balaji-brand.webp','Owner / Client','Staff / Partner','Fleet Coach','Super Admin','Approval Authority','Remember login','Show password','Join as Staff'])assert.ok(html.includes(s),s);
  assert.ok(html.includes('Mobile / Email / Employee Code'),'identifier login label');

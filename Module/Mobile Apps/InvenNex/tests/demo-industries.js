@@ -1,0 +1,33 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),http=require('node:http'),{spawn}=require('node:child_process');
+const {catalog,sampleRows}=require('../lib/demo-industries');
+const port=19036,tallyPort=19037,base='http://127.0.0.1:'+port;
+const dir=fs.mkdtempSync(path.join(os.tmpdir(),'inven-industries-')),live=fs.mkdtempSync(path.join(os.tmpdir(),'inven-live-'));
+let child,mock;
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+async function start(mode,root){child=spawn(process.execPath,[path.join(__dirname,'../server.js')],{env:{...process.env,PORT:String(port),BNX_MODE:mode,BNX_DATA_DIR:root,BNX_ADMIN_PASSWORD:'TestLocal!2027',BNX_ADMIN_EMAIL:'admin@local.test',TALLY_PORT:String(tallyPort)},stdio:'inherit'});for(let i=0;i<100;i++){try{let r=await fetch(base+'/api/info');if(r.ok)return}catch{}await wait(50)}throw Error('Server failed to start')}
+async function stop(){if(child){let p=child;child=null;let done=new Promise(r=>p.once('exit',r));p.kill();await done}}
+async function call(route,data,cookie,expected=200){let r=await fetch(base+'/api/'+route,{method:data===undefined?'GET':'POST',headers:{Origin:base,'Content-Type':'application/json',...(cookie?{Cookie:cookie}:{})},...(data===undefined?{}:{body:JSON.stringify(data)})});let v=await r.json();assert.equal(r.status,expected,JSON.stringify(v));return {v,cookie:r.headers.get('set-cookie')?.split(';')[0]}}
+const login=async (name,password)=> (await call('login',{email:name,password})).cookie,state=async c=>(await call('state',undefined,c)).v,act=(c,action,p={},expected=200)=>call('action',{action,...p},c,expected);
+(async()=>{try{
+ assert.equal(catalog.length,12);assert.equal(catalog.reduce((n,x)=>n+x.count,0),1200);
+ let all=new Set();for(let d of catalog){let rows=sampleRows(d.key);assert.equal(rows.length,d.count);for(let r of rows){assert.ok(!all.has(r.sku));all.add(r.sku);assert.ok(r.category&&r.unit&&r.cost>0&&r.price>r.cost)}}
+ await start('demo',dir);let owner=await login('owner@balaji.demo','DemoOwner!2027'),staff=await login('staff@balaji.demo','DemoStaff!2027'),admin=await login('admin@balaji.demo','DemoAdmin!2027');
+ let original=await state(owner);assert.equal(original.stocks.length,4);assert.equal(original.demoIndustries.length,12);
+ await act(staff,'demoIndustry',{industry:'electronics'},403);await act(owner,'demoIndustry',{industry:'invalid'},400);
+ const ids=new Set();
+ for(let d of catalog){await act(owner,'demoIndustry',{industry:d.key});let s=await state(owner);assert.equal(s.stocks.length,d.count);assert.equal(s.clients[0].demoIndustry,d.key);assert.equal(s.clients.length,1);assert.equal(s.clients[0].storageLocations.length,5);ids.add(s.me.client)}
+ assert.equal(ids.size,12);let a=await state(admin);assert.equal(a.stocks.length,1204);assert.equal(a.clients.length,13);
+ await act(owner,'demoIndustry',{industry:'electronics'});let s=await state(owner),c=s.me.client,x=s.stocks[1];await act(owner,'movement',{id:x.id,quantity:5,reason:'Training stock receipt'});await act(owner,'item',{client:c,name:'Test manual sample',sku:'MANUAL-1',category:'Demo test',qty:7,cost:21,price:40,unit:'Nos',location:'Main'});
+ await act(owner,'demoIndustry',{industry:'restaurant'});await act(owner,'demoIndustry',{industry:'electronics'});s=await state(owner);assert.equal(s.stocks.length,101);assert.equal(s.stocks.find(y=>y.id===x.id).qty,x.qty+5);assert.ok(s.stocks.some(y=>y.category==='Demo test'));
+ let preview=(await call('demo-tally',{client:c},owner)).v;assert.equal(preview.rows.length,10);assert.equal((await state(owner)).stocks.length,101);await call('demo-tally',{client:original.me.client},owner,403);await call('demo-tally',{client:c},staff,403);await call('tally',{client:c,company:'Real company'},owner,403);
+ await act(owner,'demoTallySync',{client:c,revision:preview.revision});s=await state(owner);assert.equal(s.stocks.length,111);assert.equal(s.stocks.filter(y=>y.source==='Demo Tally').length,10);await act(owner,'demoTallySync',{client:c,revision:preview.revision},409);
+ let preview2=(await call('demo-tally',{client:c},owner)).v;await act(owner,'demoTallySync',{client:c,revision:preview2.revision});let s2=await state(owner);assert.equal(s2.stocks.length,111);assert.equal(s2.stocks.find(y=>y.sku===preview2.rows[0].sku).qty,preview2.rows[0].qty);assert.notEqual(preview.rows[0].qty,preview2.rows[0].qty);assert.equal(s2.stocks.find(y=>y.id===x.id).qty,x.qty+5);
+ await act(owner,'demoIndustry',{industry:'original'});assert.equal((await state(owner)).stocks.length,4);await stop();await start('demo',dir);owner=await login('owner@balaji.demo','DemoOwner!2027');await act(owner,'demoIndustry',{industry:'electronics'});assert.equal((await state(owner)).stocks.length,111);
+ console.log('PASS: 12 industry catalogues, 1,200 unique SKUs, role/client isolation, rack locations, manual stock, original sample, persisted edits, 10-line Tally simulation, stale-preview refusal, no duplicate sync, restart persistence.');
+ await stop();let request;mock=http.createServer(async(req,res)=>{let a=[];for await(let x of req)a.push(x);request=Buffer.concat(a).toString();res.writeHead(200,{'Content-Type':'text/xml'});res.end('<ENVELOPE><STOCKITEM NAME="Mock item"><PARENT>Demo group</PARENT><BASEUNITS>Nos</BASEUNITS><CLOSINGBALANCE>10 Nos</CLOSINGBALANCE><CLOSINGRATE>25.00/Nos</CLOSINGRATE><CLOSINGVALUE>250</CLOSINGVALUE></STOCKITEM></ENVELOPE>')});await new Promise(r=>mock.listen(tallyPort,'127.0.0.1',r));
+ await start('local',live);admin=await login('admin@local.test','TestLocal!2027');assert.equal((await state(admin)).demoIndustries.length,0);await act(admin,'demoIndustry',{industry:'electronics'},403);await act(admin,'demoTallySync',{client:c,revision:1},403);await call('demo-tally',{client:c},admin,403);
+ await act(admin,'createClient',{name:'Test Live',industry:'Retail',address:'Test address',owner:'Test Owner',email:'owner@local.test',password:'TestOwner!2027',size:100});let cl=(await state(admin)).clients[0];
+ let xml=(await call('tally',{client:cl.id,company:'Test & Company'},admin)).v.xml;assert.ok(xml.includes('Mock item'));assert.ok(request.includes('Test &amp; Company'));assert.ok(request.includes('ClosingBalance'));assert.equal((await state(admin)).stocks.length,0);
+ console.log('PASS: clean local mode excludes demo data/actions; authenticated read-only Tally XML request reached a mock HTTP gateway; no automatic stock write.');
+}catch(e){console.error(e);process.exitCode=1}finally{await stop();if(mock)await new Promise(r=>mock.close(r));fs.rmSync(dir,{recursive:true,force:true});fs.rmSync(live,{recursive:true,force:true})}})();

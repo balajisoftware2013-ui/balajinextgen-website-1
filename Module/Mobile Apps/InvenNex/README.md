@@ -1,3 +1,7 @@
+# V3.6 upgrade — read START_HERE_V3.6.txt first
+
+Industry demo uses localhost:9012 and data-demo-industries; local/live stays at 9011. The older instructions below may reference previous demo ports or versions.
+
 # InvenNex 3.5 COMPLETE
 **Count Smart. Verify Better.**  
 Powered by Balaji NextGen Solutions.

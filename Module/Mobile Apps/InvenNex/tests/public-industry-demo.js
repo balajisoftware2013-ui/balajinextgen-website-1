@@ -1,0 +1,16 @@
+'use strict';
+const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),assert=require('node:assert/strict');
+let store=new Map(),nodes=new Map(),doc={getElementById(id){if(!nodes.has(id))nodes.set(id,{value:'',innerHTML:'',textContent:'',style:{},classList:{toggle(){}},open:false,showModal(){this.open=true},close(){this.open=false}});return nodes.get(id)}};
+const get=id=>doc.getElementById(id),storage={getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)},state=()=>JSON.parse(store.get('invennex-public-training-v36'));
+function start(){let ctx=vm.createContext({window:{},document:doc,localStorage:storage,FormData:class{constructor(x){this.x=x.values}entries(){return Object.entries(this.x)}[Symbol.iterator](){return this.entries()[Symbol.iterator]()}get(k){return this.x[k]}},setTimeout:()=>0,clearTimeout(){},confirm:()=>true,console});for(let file of ['industry-samples.js','industry-demo.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../public',file),'utf8'),ctx);return ctx}
+const submit=(id,values)=>get(id).onsubmit({preventDefault(){},currentTarget:{values}});
+start();assert.equal(state().retail.rows.length,100);assert.ok(get('stock').innerHTML.includes('Rice 5 kg'));assert.ok(get('count').textContent.includes('100 / 100'));
+get('industry').value='electronics';get('industry').onchange();assert.equal(state().electronics.rows.length,100);assert.ok(get('stock').innerHTML.includes('Smartphone 128 GB'));
+get('category').value='Mobile';get('category').onchange();assert.ok(get('count').textContent.includes('30 / 100'));get('category').value='';get('category').onchange();
+get('add').onclick();submit('editform',{name:'Public demo test',sku:'PUB-1',category:'Test',unit:'Nos',qty:'5',cost:'10',price:'20',location:'Rack 1'});assert.equal(state().electronics.rows.length,101);assert.ok(get('stock').innerHTML.includes('Public demo test'));
+get('stock').onclick({target:{closest:()=>({dataset:{action:'move',sku:'PUB-1'}})}});submit('moveform',{type:'1',qty:'7'});assert.equal(state().electronics.rows.find(x=>x.sku==='PUB-1').qty,12);
+get('tally').onclick();assert.ok(get('dialogbody').innerHTML.includes('SIMULATION ONLY'));get('confirm-tally').onclick();assert.equal(state().electronics.rows.length,111);let before=state().electronics.rows.find(x=>x.source==='Demo Tally').qty;
+get('tally').onclick();get('confirm-tally').onclick();assert.equal(state().electronics.rows.length,111);assert.notEqual(state().electronics.rows.find(x=>x.source==='Demo Tally').qty,before);
+get('industry').value='restaurant';get('industry').onchange();assert.equal(state().restaurant.rows.length,100);get('industry').value='electronics';get('industry').onchange();assert.equal(state().electronics.rows.length,111);
+get('gridView').onclick();assert.ok(get('stock').innerHTML.includes('id-grid'));start();get('industry').value='electronics';get('industry').onchange();assert.equal(state().electronics.rows.length,111);get('reset').onclick();assert.equal(state().electronics.rows.length,100);assert.equal(state().restaurant.rows.length,100);
+console.log('PASS: public training demo offline JavaScript, 12-industry selector, filtering, manual add, movement, simulated Tally update without duplicates, local storage, grid, isolated reset.');
