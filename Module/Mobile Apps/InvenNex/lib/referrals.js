@@ -8,7 +8,7 @@ const cents=x=>Math.round((Number(x)||0)*100);
 function qualifyingJobs(state,worker){
  const joined=Date.parse(worker?.created||'');
  if(!Number.isFinite(joined))return [];
- return (state.jobs||[]).filter(j=>j.staff===worker.id&&j.status==='Approved'&&Number(j.fee)>0&&cents(j.paid)>=cents(Number(j.fee)+Number(j.tip||0))&&j.checkout?.time&&Number.isFinite(Date.parse(j.checkout.time))&&Date.parse(j.checkout.time)>=joined&&j.ownerReview?.time)
+ return (state.jobs||[]).filter(j=>j.kind!=='staffing'&&j.staff===worker.id&&j.status==='Approved'&&Number(j.fee)>0&&cents(j.paid)>=cents(Number(j.fee)+Number(j.tip||0))&&j.checkout?.time&&Number.isFinite(Date.parse(j.checkout.time))&&Date.parse(j.checkout.time)>=joined&&j.ownerReview?.time)
  .map(j=>({id:j.id,time:Date.parse(j.checkout.time)})).sort((a,b)=>a.time-b.time);
 }
 function referralProgress(state,r,at=Date.now()){

@@ -836,3 +836,21 @@ Open inventory|ইনভেন্টরি খুলুন|इन्वेंट
 Demo centre|ডেমো কেন্দ্র|डेमो केंद्र
 Select a demo industry first|প্রথমে ডেমো শিল্প নির্বাচন করুন|पहले डेमो उद्योग चुनें
 Select an industry to load its catalogue.|ক্যাটালগ লোড করতে একটি শিল্প নির্বাচন করুন।|कैटलॉग लोड करने के लिए उद्योग चुनें।`.split('\n')){const [en,bn,hi]=row.split('|');TRANSLATIONS.set(en,{bn,hi});}
+for(const row of `Sales Desk|বিক্রয় ডেস্ক|बिक्री डेस्क
+Hire Staff|কর্মী নিয়োগ|स्टाफ़ सहायता
+My shifts|আমার শিফট|मेरी शिफ्ट
+Staffing reviews|কর্মী কাজ পর্যালোচনা|स्टाफ़ कार्य समीक्षा
+Balaji Services|বালাজি পরিষেবা|बालाजी सेवाएँ
+Quotation|দরপত্র|कोटेशन
+Customer order|গ্রাহকের অর্ডার|ग्राहक ऑर्डर
+Proforma invoice|প্রোফর্মা ইনভয়েস|प्रोफॉर्मा इनवॉइस
+New quotation|নতুন দরপত্র|नया कोटेशन
+New customer order|নতুন গ্রাহক অর্ডার|नया ग्राहक ऑर्डर
+Print / Save PDF|প্রিন্ট / PDF সংরক্ষণ|प्रिंट / PDF सेव करें
+Request staff|কর্মীর অনুরোধ|स्टाफ़ अनुरोध
+Staffing rate card|কর্মী পরিষেবার দর|स्टाफ़ सेवा दर
+Request temporary staffing|অস্থায়ী কর্মীর অনুরোধ|अस्थायी स्टाफ़ अनुरोध
+Document register|নথির রেজিস্টার|दस्तावेज़ रजिस्टर
+Print quotation|দরপত্র প্রিন্ট|कोटेशन प्रिंट
+Generate proforma invoice|প্রোফর্মা ইনভয়েস তৈরি|प्रोफॉर्मा इनवॉइस बनाएँ
+Create customer order|গ্রাহকের অর্ডার তৈরি|ग्राहक ऑर्डर बनाएँ`.split('\n')){const [en,bn,hi]=row.split('|');TRANSLATIONS.set(en,{bn,hi});}

@@ -1,3 +1,7 @@
+# V3.7 upgrade — read START_HERE_V3.7.txt first
+
+Sales Desk, Hire Staff and Balaji NextGen Services use the existing client authentication and database collections. No new schema is required for saving these records.
+
 # V3.6 upgrade — read START_HERE_V3.6.txt first
 
 Industry demo uses localhost:9012 and data-demo-industries; local/live stays at 9011. The older instructions below may reference previous demo ports or versions.

@@ -87,22 +87,28 @@ try{
    const integration=async data=>{const r=await original(base+'/api/integrations/business-os',{method:'POST',headers:{Origin:'https://business.example',Authorization:'Bearer '+link.token,'Content-Type':'application/json'},body:JSON.stringify(data)});assert.equal(r.status,200);assert.equal(r.headers.get('access-control-allow-origin'),'https://business.example');return r.json()};
    const synced=await integration({action:'sync',companyId:'CL-CLOUD-001',complete:true,items:[{id:'I001',sku:'CLOUD-BO',name:'Business OS synced',qty:9,cost:5,price:6,unit:'Nos'}]});
    assert.equal(synced.result.inserted,1);assert(!JSON.stringify((await call('state',undefined,admin)).j).includes(link.token));
+   // New V3.7 records use the already-supported requests/jobs collections.
+   const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+   const commercial=(await call('action',{action:'salesSave',client,type:'Quotation',date:today,requestKey:'CLOUD-Q',customer:{name:'PRIVATE_SALES_CUSTOMER'},lines:[{itemId:source.id,qty:2,rate:100,tax:18,discount:0}]},owner)).j.result;
+   const service=(await call('action',{action:'serviceRequest',client,serviceId:'gst',scope:'PRIVATE_SERVICE_SCOPE',area:'Fictional test location',terms:true,requestKey:'CLOUD-SR'},owner)).j.result;
+   const hiring=(await call('action',{action:'requestStaffing',client,service:'Delivery helper',reason:'One-time workload',startDate:today,endDate:today,startTime:'10:00',hours:4,people:1,site:'Test site',scope:'Fictional shift',safety:'Fictional requirements',terms:true,requestKey:'CLOUD-HR'},owner)).j.result;
    await c.load();await c.sync();let report=reports.at(-1);
    assert(report.find(t=>t.name==='Stock').rows.some(row=>row.includes('CLOUD-BO')&&row.includes('Business OS')));
    assert(!JSON.stringify(report).includes(link.token));
    assert(report.find(t=>t.name==='Storage Locations').rows.some(row=>row.includes(loc)));
    assert(report.find(t=>t.name==='Stock').rows.some(row=>row.includes('CLOUD-001')&&row.includes('B1')));
    assert(report.find(t=>t.name==='Stock Movements').rows.some(row=>row.includes('Transfer')&&row.includes(5)));
-   assert(!JSON.stringify(report).includes('Private remark'));
+   assert(!JSON.stringify(report).includes('Private remark'));assert(!JSON.stringify(report).includes('PRIVATE_SALES_CUSTOMER'));assert(!JSON.stringify(report).includes('PRIVATE_SERVICE_SCOPE'));
    await stop();await start();
    owner=(await call('login',{email:'owner@example.test',password:'Testing-Owner-2027'})).cookie;
    let saved=(await call('state',undefined,owner)).j;
    assert.equal(saved.clients[0].storageLocations.length,2);assert.equal(saved.stocks.filter(x=>x.source==='Internal').reduce((n,x)=>n+x.qty,0),20);assert.equal(saved.stocks.find(x=>x.storage?.id===dest).qty,5);assert.equal(saved.stocks.find(x=>x.sku==='CLOUD-BO').qty,9);assert.equal((await integration({action:'verify',companyId:'CL-CLOUD-001'})).clientId,client);
+   assert.equal(saved.salesDocs.find(x=>x.id===commercial).totals.total,236);assert.equal(saved.jobs.find(x=>x.staffingGroup===hiring).kind,'staffing');assert.equal((await call('services',undefined,owner)).j.requests.find(x=>x.id===service).status,'Requested');
    staff=(await call('login',{email:'staff@example.test',password:'Testing-Staff-2027'})).cookie;
    assert.equal((await call('state',undefined,staff)).j.me.profile.photo,profile.photo);
    r=await original(base+'/media/'+profile.photo,{headers:{cookie:staff}});assert.equal(r.status,200);
    assert.throws(()=>readFileSync(join(local,'must-not-exist','db.json')));
-   console.log('PASS: actual cloud-mode app registration, encrypted media, D1 restart persistence, no local db.json.');
+   console.log('PASS: cloud-mode app registration, encrypted media, stock, sales, staffing and service records persist via existing D1 collections after restart; no local db.json.');
  }finally{await stop();bridge.close();rmSync(local,{recursive:true,force:true});}
 
 }finally{globalThis.fetch=original;db.close();}
